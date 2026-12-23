@@ -144,7 +144,8 @@ export class Agent {
     // 7. 資料集め
     let extra = '', refs = [], brainRole = code ? 'code' : 'chat';
     const [facts, soul, baseLib] = await Promise.all([st.recall(text, { k: 4, since: t0 }), st.soul(), cas.base()]);
-    if (act.length || (await cas.packs()).length) { refs = await cas.find(text, code ? act : act.filter(a => !isCodeLib(a.lib)), code ? 3 : 10); if (code) { const top = refs[0]?.score || 0; refs = refs.filter(r => r.cover >= .3 && r.score > top * .45 && (r.score > 3 || r.cover >= .5)); } refs = refs.filter(r => r.kind !== '完成品'); if (!code) refs = aboutAI(text) ? [] : lib.pick(refs); }
+    if (act.length || (await cas.packs()).length) { refs = await cas.find(text, code ? act : act.filter(a => !isCodeLib(a.lib)), code ? 3 : 10); if (code) { const top = refs[0]?.score || 0, cl = new Set(act.filter(a => isCodeLib(a.lib)).map(a => a.lib.id)); // コードの話でも、会話のカセットは話題が合う時だけ
+      refs = refs.filter(r => r.cover >= .3 && r.score > top * .45 && (r.score > 3 || r.cover >= .5) && (cl.has(r.lib) || r.fit >= .46)); } refs = refs.filter(r => r.kind !== '完成品'); if (!code) refs = aboutAI(text) ? [] : lib.pick(refs); }
     const wq = !code && !files.length ? wikiQuery(text) : null;
     const known = refs.some(r => code ? r.cover >= .6 : r.fit >= .46) || facts.some(f => f.item.kind === 'study' && f.strong >= 1);
     if (wq && (wq.explicit || (!known && this.set.wikiAuto !== false))) {
