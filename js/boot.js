@@ -45,17 +45,23 @@ export function runBoot(info) {
     say(`model: ${r.model || 'none'}`); say(`context window: ${r.ctx || 2048} tokens`);
     let chats = 0; await task('mounting memory store (indexeddb)', async () => { r.facts = (await db.all('mem')).length; chats = (await db.all('chats')).length; }); say(`memory: ${r.facts || 0} facts, ${chats} chats, ${r.cassettes || 0} cassettes`); await nap(60);
     for (const t of ['personality: JARVIS mode', 'network: ' + (navigator.onLine ? 'online' : 'offline') + ', local only', 'permissions: read-only default']) { say(t); await nap(35 + Math.random() * 70); }
-    line(''); cursor(`&gt; awaiting operator confirmation `); await nap(220); pop.classList.add('on'); const asked = performance.now(); let idle = 0;
+    line(''); cursor(`&gt; awaiting operator confirmation `); await nap(220); setTimeout(() => open()); const asked = performance.now(); let idle = 0;
 
     // y を待っている間に、流すコードを色分けしておく
     const flow = []; let stopPrep = false;
     const prep = (async () => { for (const s of [...src].sort((a, b) => b.bytes - a.bytes)) { flow.push(`<div>${col('──', B)} ${col(s.name, B)} ${dim(`${s.bytes} B`)}</div><div>${dim('sha256 ' + s.hash)}</div>`); const lang = s.name.endsWith('.css') ? 'css' : 'js', L = s.text.split('\n').slice(0, 110); for (const [i, l] of L.entries()) flow.push(`<div>${dim(String(i + 1).padStart(4))}  ${highlight(l.slice(0, 96), lang)}</div>`); if (flow.length > 2600) break; if (!stopPrep) await nap(0); } })();
     const dump = () => { const u = new Uint8Array(wasm || 0), o = []; const step = 8; for (let p = 0; p < u.length && o.length < 700; p += step) { const s = u.subarray(p, p + step); if (p > 64 && s.every(v => !v)) continue; o.push(`<div>${col(p.toString(16).padStart(8, '0'), Y)}  ${[...s].map(v => v ? v.toString(16).padStart(2, '0') : '<span class="d">00</span>').join(' ')}  ${dim('|' + [...s].map(v => v > 32 && v < 127 ? String.fromCharCode(v) : '.').join('') + '|')}</div>`); } return o; };
 
-    let started = false; const type = () => started || !pop.classList.contains('on');
-    const no = () => { if (type()) return; pop.classList.remove('on'); line('&gt; awaiting operator confirmation n'); line('boot cancelled. standby.'); cursor('&gt; tap to retry '); setTimeout(() => box.addEventListener('click', () => { cursor('&gt; awaiting operator confirmation '); pop.classList.add('on'); }, { once: true }), 300); };
+    // 確認の窓：本物の端末の [y/n] と同じ動き。質問が打ち出され、押した文字がカーソルの位置に入る。違うキーには聞き直す
+    const Q = 'START PROTOTYPE ZERO? [y/n]: ', HEAD = `${dim(prompt.replace(/<[^>]*>/g, ''))}zero --confirm\n\n`, askEl = $('ask'); let hist = '', turn = 0;
+    const put = (t, typed = '') => { askEl.innerHTML = `${HEAD}${hist}<span class="q">${esc(t)}</span>${esc(typed)}<span class="cur"></span>`; };
+    const open = async () => { const me = ++turn; hist = ''; put(''); pop.classList.add('on'); await nap(160); for (let i = 1; i <= Q.length && me === turn; i++) { put(Q.slice(0, i)); await nap(9 + Math.random() * 16); } };
+    const answer = async (c, btn) => { turn++; put(Q, c); $(btn).classList.add('hit'); await nap(300); pop.classList.remove('on'); $(btn).classList.remove('hit'); };
+    const other = c => { turn++; hist = `<span class="q">${esc(Q)}</span>${esc(c)}\n${dim("please answer 'y' or 'n'.")}\n`; put(Q); };
+    let started = false, busy = false; const type = () => started || busy || !pop.classList.contains('on');
+    const no = async () => { if (type()) return; busy = true; await answer('n', 'no'); busy = false; line('&gt; awaiting operator confirmation n'); line('boot cancelled. standby.'); cursor('&gt; tap to retry '); setTimeout(() => box.addEventListener('click', () => { cursor('&gt; awaiting operator confirmation '); open(); }, { once: true }), 60); };
     const yes = async () => {
-      if (type()) return; started = stopPrep = true; idle = performance.now() - asked; removeEventListener('keydown', key); pop.classList.remove('on'); line('&gt; awaiting operator confirmation ' + col('y', G)); cursor(); setTimeout(() => pop.remove(), 400); await nap(180);
+      if (type()) return; started = stopPrep = true; idle = performance.now() - asked; removeEventListener('keydown', key); await answer('y', 'yes'); line('&gt; awaiting operator confirmation ' + col('y', G)); cursor(); pop.remove(); await nap(180);
       line(prompt + 'exec zero'); await nap(150); await prep;
       const bar = (p, what) => { const w = 16, n = Math.round(p * w); now.innerHTML = `${col('Linking', G)} [${'='.repeat(Math.max(0, n - 1))}${n ? '&gt;' : ''}${' '.repeat(w - n)}] ${String(Math.round(p * 100)).padStart(3)}% ${dim(what)}`; };
       // 時間で進める（60Hzでも120Hzでも同じ長さ）。出だしはゆっくり、すぐに目で追えない速さになり、ときどき一瞬つまる
@@ -69,7 +75,7 @@ export function runBoot(info) {
       box.classList.add('cut'); document.body.classList.remove('booting'); await nap(420); box.remove(); // 端末の clear のように、すっと消さず一瞬で黒へ
       wrap.classList.add('show'); zt.classList.add('show'); await nap(1700); zt.classList.add('hide'); done();
     };
-    const key = e => { if (e.key === 'y' || e.key === 'Y') yes(); if (e.key === 'n' || e.key === 'N') no(); };
+    const key = e => { if (e.metaKey || e.ctrlKey || e.altKey) return; if (!type() && e.key.length === 1 && !/[yn]/i.test(e.key)) other(e.key); if (e.key === 'y' || e.key === 'Y') yes(); if (e.key === 'n' || e.key === 'N') no(); };
     $('yes').onclick = yes; $('no').onclick = no; addEventListener('keydown', key);
   });
 }
