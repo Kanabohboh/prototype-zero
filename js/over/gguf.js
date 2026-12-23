@@ -17,13 +17,13 @@ export function parse(buf) {
 const LAYER = { an: 'attn_norm.weight', q: 'attn_q.weight', k: 'attn_k.weight', v: 'attn_v.weight', o: 'attn_output.weight', qb: 'attn_q.bias', kb: 'attn_k.bias', vb: 'attn_v.bias', qn: 'attn_q_norm.weight', kn: 'attn_k_norm.weight', fn: 'ffn_norm.weight', gate: 'ffn_gate.weight', up: 'ffn_up.weight', down: 'ffn_down.weight' };
 export const ORDER = ['an', 'q', 'k', 'v', 'o', 'qb', 'kb', 'vb', 'qn', 'kn', 'fn', 'gate', 'up', 'down'];
 // 置き場所の設計図：[層0][層1]…[最後の正規化][埋め込み][出力]。1次元の重みはF32に、表はQ4_0かQ8_0にそろえる
-export function plan({ kv, tensors }) {
+export function plan({ kv, tensors }, { tie = false } = {}) { // tie：入力と出力の表が同じモデルなら、出力用の複製を持たない
   const a = kv['general.architecture'], g = (k, d) => kv[`${a}.${k}`] ?? d; if (!['llama', 'qwen2', 'qwen3'].includes(a)) throw new Error(`${a} という形のモデルにはまだ対応していません`);
   const dim = g('embedding_length'), nh = g('attention.head_count'), L = g('block_count');
   const cfg = { arch: a, L, dim, ff: g('feed_forward_length'), nh, nkv: g('attention.head_count_kv', nh), hd: g('attention.key_length', dim / nh), eps: g('attention.layer_norm_rms_epsilon', 1e-6), theta: g('rope.freq_base', 10000), half: a !== 'llama' ? 1 : 0 };
   const jobs = []; let at = 0; const put = (t, one) => { const type = one ? F32 : t.type === Q4_0 ? Q4_0 : Q8_0; if (Number.isNaN(rowBytes(t.type, t.cols))) throw new Error(`${t.name} の形式（${NAMES[t.type] || t.type}）には対応していません`); const off = at, size = rowBytes(type, t.cols) * t.rows; jobs.push({ ...t, to: type, at: off, size }); at = Math.ceil((at + size) / 64) * 64; return { type, off, size, rows: t.rows, cols: t.cols }; };
   const layers = []; for (let i = 0; i < L; i++) { const base = at, o = {}; for (const k of ORDER) { const t = tensors.get(`blk.${i}.${LAYER[k]}`); if (t) { const r = put(t, t.rows === 1); o[k] = { type: r.type, off: r.off - base }; } } at = Math.ceil(at / 4096) * 4096; layers.push({ at: base, size: at - base, t: o }); }
-  const norm = put(tensors.get('output_norm.weight'), true), embd = put(tensors.get('token_embd.weight')), out = tensors.has('output.weight') ? put(tensors.get('output.weight')) : null;
+  const norm = put(tensors.get('output_norm.weight'), true), embd = put(tensors.get('token_embd.weight')), out = !tie && tensors.has('output.weight') ? put(tensors.get('output.weight')) : null;
   return { cfg: { ...cfg, vocab: embd.rows }, layers, norm, embd, out, total: at, jobs, tok: { tokens: kv['tokenizer.ggml.tokens'], types: kv['tokenizer.ggml.token_type'], merges: kv['tokenizer.ggml.merges'], pre: kv['tokenizer.ggml.pre'], eos: kv['tokenizer.ggml.eos_token_id'] } };
 }
 const f16 = h => { const s = h & 0x8000 ? -1 : 1, e = h >> 10 & 31, m = h & 1023; return s * (e === 0 ? m * 2 ** -24 : e === 31 ? (m ? NaN : Infinity) : (1 + m / 1024) * 2 ** (e - 15)); };

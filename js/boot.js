@@ -12,7 +12,8 @@ const size = n => n >= 1048576 ? (n / 1048576).toFixed(2) + ' MB' : n >= 1024 ? 
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 const quick = matchMedia('(prefers-reduced-motion:reduce)').matches;
 
-export function runBoot(info) {
+export function runBoot(info, skip) {
+  if (skip) { $('code').remove(); $('popup').remove(); document.body.classList.remove('booting'); $('avatarWrap').classList.add('show'); return info.catch(() => {}); } // ダウンロードのための開き直しでは、もう一度は流さない
   const box = $('code'), pop = $('popup'), wrap = $('avatarWrap'), zt = $('zeroText');
   box.innerHTML = '<div class="log"></div><div class="now"></div>'; const log = box.firstChild, now = box.lastChild;
   const add = h => { log.insertAdjacentHTML('beforeend', h); while (log.childElementCount > 130) log.firstChild.remove(); box.scrollTop = box.scrollHeight; };

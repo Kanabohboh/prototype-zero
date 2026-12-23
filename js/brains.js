@@ -1,8 +1,9 @@
 // モデルの載せ替え係。メモリに載せるのは常に1つ。用途（会話／コード／計算）で切り替える。
 import { WebLLMBrain } from './brain/webllm-brain.js';
-import * as M from './models.js';
+import { OverBrain } from './brain/over-brain.js'; import * as M from './models.js';
+const cpuBrain = (m, dev) => { const o = M.cpuOpts(m, dev); return Object.assign(new OverBrain(m, { ...o, onStage: M.log }), { lv: o.lv }); };
 export class Brains {
-  constructor({ onState, make } = {}) { this.on = onState || (() => {}); this.make = make || ((m, ctx) => new WebLLMBrain(m, ctx)); this.cur = null; this.role = null; this.plan = {}; this.busy = null; this.over = null; }
+  constructor({ onState, make } = {}) { this.on = onState || (() => {}); this.make = make || ((m, ctx) => m.cpu ? cpuBrain(m, this.dev) : new WebLLMBrain(m, ctx)); this.cur = null; this.role = null; this.plan = {}; this.busy = null; this.over = null; this.dev ??= {}; }
   configure(plan, cat, dev) { this.plan = plan; this.cat = cat; this.dev = dev; }
   has(role) { const m = this.plan[role]; return !!m && M.downloaded().includes(m.id); }
   state(s) { this.on({ ...s, model: this.cur?.label, role: this.role }); }
@@ -10,20 +11,30 @@ export class Brains {
     if (this.cur?.id === model.id && this.cur.ready) { this.role = role; this.state({ s: 'ready' }); return this.cur; }
     if (this.cur) { this.state({ s: 'unload' }); await this.cur.unload(); this.cur = null; }
     const ctx = this.plan.ctx || 2048, b = (make || this.make)(model, ctx), t0 = performance.now();
-    this.on({ s: 'load', model: model.label, role, p: 0 }); M.guard.start(model, 'load', ctx);
+    this.on({ s: 'load', model: model.label, role, p: 0 }); M.guard.start(model, 'load', ctx); M.log(`読み込み開始 ${model.id} 文脈${b.ctx ?? ctx}${b.threads ? ` 並列${b.threads}` : ''}`);
     try { await b.load((p, text) => { this.on({ s: 'load', model: model.label, role, p, text }); onProgress?.(p, text); }); }
-    catch (e) { M.guard.end(); await b.unload().catch(() => {}); this.on({ s: 'none' }); throw e; }
-    M.guard.end(); this.cur = b; this.role = role; b.role = role; b.loadSec = (performance.now() - t0) / 1000; if (model.role) M.markDownloaded(model.id); this.state({ s: 'ready' }); return b;
+    catch (e) { M.guard.end(); M.log(`読み込み失敗 ${model.id}：${e.message}`); await b.unload().catch(() => {}); this.on({ s: 'none' }); throw e; }
+    M.guard.end(); this.cur = b; this.role = role; b.role = role; b.loadSec = (performance.now() - t0) / 1000; if (model.role) M.markDownloaded(model.id); M.log(`準備完了 ${model.id} ${b.loadSec.toFixed(1)}秒${b.info ? ` ${b.info.memMB}MB 並列${b.info.threads}${b.info.relaxed ? ' 緩和SIMD' : ''}` : ''}`); this.state({ s: 'ready' }); return b;
   }
-  // 起動時の用意。載らなければ一段ずつ下げる。通信の失敗は「載らない」とは区別して下げない
+  // 端末に置くだけ（メモリには載せない）。起動時だけ使う
+  async fetch(role, onProgress) {
+    const m = this.plan[role]; if (!m || M.downloaded().includes(m.id)) return; M.log(`ダウンロード開始 ${m.id}`); const b = this.make(m, this.plan.ctx || 2048); if (!b.fetch) return;
+    try { await b.fetch(onProgress); M.markDownloaded(m.id); M.log(`ダウンロード済み ${m.id}`); } catch (e) { M.log(`ダウンロード失敗 ${m.id}：${e.message}`); throw Object.assign(e, { net: true }); }
+  }
+  // 起動時の用意。載らなければ一段ずつ下げ、GPUで動くものが無ければ軽量エンジンへ移る。通信の失敗は「載らない」とは区別して下げない
   async start(role, onProgress) {
     let m = this.plan[role]; const tried = [];
     while (m) {
       try { const b = await this.swap(m, role, onProgress); this.plan[role] = m; return { brain: b, tried }; }
       catch (e) {
-        const msg = String(e.message || e), net = /fetch|network|load failed|http|cache\.add|quota|exceed.*storage/i.test(msg) && !/device|memory|buffer/i.test(msg);
-        tried.push({ m, msg }); if (net || e.code === 'nogpu') throw Object.assign(e, { net, tried });
-        M.note(m.id, m.vram, 'load'); m = M.below(this.cat[role], m); this.on({ s: 'down', model: m?.label, why: msg });
+        const msg = String(e.message || e), net = /fetch|network|load failed|http|cache\.add|quota|exceed.*storage|空き容量|保存領域|通信/i.test(msg) && !/device|out of memory|buffer/i.test(msg);
+        tried.push({ m, msg }); if (net) throw Object.assign(e, { net: !/空き容量|保存領域|quota/i.test(msg), tried });
+        if (m.cpu) { const lv = M.cpuNote(m.id); if (tried.filter(t => t.m.cpu).length > 4) break; m = m.id === this.cat.cpu[role][0]?.id ? m : this.cat.cpu[role][0]; M.log(`軽くしてやり直し 段階${lv.lv}`); }
+        else {
+          if (e.code !== 'nogpu') M.note(m.id, m.vram, 'load'); m = e.code === 'nogpu' || tried.length >= (this.dev.mobile ? 2 : 4) ? null : M.below(this.cat[role], m);
+          if (!m && this.dev.cpu) { const p = M.planCpu(this.cat, this.dev); if (role === 'chat') this.plan = p; m = p[role]; M.log('GPUをあきらめて軽量エンジンへ'); }
+        }
+        this.on({ s: 'down', model: m?.label, why: msg });
       }
     }
     throw Object.assign(new Error('この端末で動くモデルが見つかりませんでした'), { tried });
@@ -34,12 +45,14 @@ export class Brains {
     const want = this.has(role) ? role : 'chat'; if (!this.has(want) && this.cur?.ready) return this.cur;
     if (!this.has(want)) return null;
     try { return await this.swap(this.plan[want], want); }
-    catch (e) { if (want !== 'chat') { M.note(this.plan[want].id, this.plan[want].vram, 'load'); this.plan[want] = null; return this.has('chat') ? this.swap(this.plan.chat, 'chat') : null; } throw e; }
+    catch (e) { if (want !== 'chat') { if (!this.plan[want].cpu) M.note(this.plan[want].id, this.plan[want].vram, 'load'); this.plan[want] = null; return this.has('chat') ? this.swap(this.plan.chat, 'chat') : null; } throw e; }
   }
   async *run(brain, req) {
-    M.guard.start({ id: brain.id, vram: brain.model?.vram || 0 }, brain.kind === 'phone' ? 'gen' : 'over', brain.ctx);
-    try { yield* brain.generate(req); if (brain.kind === 'phone' && brain.stats?.n > 8) M.success(brain.stats.tps); }
+    M.guard.start({ id: brain.id, vram: brain.model?.vram || 0, cpu: brain.kind === 'cpu' }, brain.kind === 'over' ? 'over' : 'gen', brain.ctx); M.log(`回答開始 ${brain.id}`); let first = false;
+    try { for await (const t of brain.generate(req)) { if (!first) { first = true; M.log('最初の文字が出た'); } yield t; } const z = brain.stats; if (z) M.log(`回答おわり ${z.n}語 ${(z.tps || 0).toFixed(1)}語/秒 出だし${(z.ttft || 0).toFixed(1)}秒 文脈${z.prompt ?? '?'}（新規${z.fresh ?? '?'}）`); if (brain.kind === 'cpu' && z?.n > 8) M.ls.set('cpuTps', { tps: z.tps, ttft: z.ttft, fresh: z.fresh, threads: brain.info?.threads }); if (brain.kind === 'phone' && z?.n > 8 && z.tps < 4 && !M.ls.get('slow', {})[brain.id]) { M.ls.set('slow', { ...M.ls.get('slow', {}), [brain.id]: 1 }); this.on({ s: 'ready', model: brain.label, role: this.role, slow: brain.label }); }
+      if (brain.kind === 'cpu' && brain.role !== 'code' && z?.n > 8) { const up = M.cpuGood(this.cat, this.dev, z.tps, brain.id); if (up) this.on({ s: 'ready', model: brain.label, role: this.role, up: up.label }); } if (brain.kind === 'phone' && brain.stats?.n > 8) M.success(brain.stats.tps); }
     catch (e) {
+      M.log(`回答中のエラー：${e.message}`); if (brain.kind === 'cpu' && brain.dead) { await brain.unload().catch(() => {}); if (this.cur === brain) this.cur = null; M.cpuNote(brain.id); this.on({ s: 'none' }); }
       // 生成中にGPUのメモリを失った時：タブが落ちなくても「載りきらなかった」と同じ扱いにして、次の発言から一段下で続ける
       if (brain.kind === 'phone' && /lost|Instance reference|mapAsync|out of memory|OutOfMemory|destroyed|disposed/i.test(e.message)) {
         const r = M.note(brain.id, brain.model?.vram || 0, 'gen', brain.ctx); brain.dead = true; await brain.unload().catch(() => {}); if (this.cur === brain) this.cur = null; if (r.action === 'ctx') this.plan.ctx = 2048;

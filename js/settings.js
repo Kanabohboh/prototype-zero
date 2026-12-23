@@ -1,10 +1,10 @@
 import * as db from './db.js'; import * as lib from './library.js'; import * as cas from './cassette.js'; import * as st from './stores.js'; import * as F from './files.js'; import * as M from './models.js';
-import { app, brains, paintState, replan, layout, closeDrawer, openChat, importChat, voiceOk, paintMic } from './main.js'; import { $, el, toast, confirmBox, svg } from './dom.js'; import { esc, clip } from './text.js';
+import { app, brains, agent, diag, copyDiag, paintState, replan, layout, closeDrawer, openChat, importChat, voiceOk, paintMic } from './main.js'; import { $, el, toast, confirmBox, svg } from './dom.js'; import { esc, clip } from './text.js';
 export const S = {}; const sheet = $('#sheet'), body = $('#sBody'); let stack = [];
 const show = () => { const [t, f] = stack[stack.length - 1]; $('#sTitle').textContent = t; body.replaceChildren(); body.onclick = null; body.scrollTop = 0; $('#sBack').style.visibility = stack.length > 1 ? '' : 'hidden'; f(body); };
 export function openSheet(t, f) { stack = [[t, f]]; show(); sheet.inert = false; sheet.classList.add('on'); }
 export function pushSheet(t, f) { stack.push([t, f]); show(); if (!sheet.classList.contains('on')) { sheet.inert = false; sheet.classList.add('on'); } }
-export function closeSheet() { sheet.classList.remove('on'); sheet.inert = true; stack = []; setTimeout(() => { if (!stack.length) body.replaceChildren(); }, 300); layout(); }
+export function closeSheet() { sheet.classList.remove('on'); sheet.inert = true; stack = []; setTimeout(() => { if (!stack.length) body.replaceChildren(); }, 300); layout(); if (!app.run) agent.prewarm(); }
 $('#sClose').onclick = closeSheet; $('#sBack').onclick = () => { stack.pop(); stack.length ? show() : closeSheet(); };
 addEventListener('keydown', e => { if (e.key === 'Escape') { if (sheet.classList.contains('on')) closeSheet(); else closeDrawer(); } });
 const save = () => db.kset('settings', app.settings);
@@ -20,22 +20,32 @@ export function openSettings(page) {
 }
 const P = {
   async model(b) {
-    const d = app.dev, t = M.ls.get('tune', {}), lim = Math.round(M.limit(d)), pr = app.settings.models ||= {}, have = M.downloaded();
-    b.append(h3('この端末'), p(d.gpu ? `WebGPU：使えます／メモリの見積もり：約${d.ram}GB（${d.from}から）／モデルに使う目安：${lim}MBまで${t.cap ? '（落ちた記録があるので下げています）' : t.up > 1 ? '（安定しているので上げています）' : ''}` : 'WebGPUを使えないため、モデルは動きません。iPhoneはiOS 26以降のSafariで開いてください。'));
-    if (t.tps) b.append(p(`最近の実測：${t.tps.toFixed(1)} tok/s`));
+    const d = app.dev, t = M.ls.get('tune', {}), lim = Math.round(M.limit(d)), pr = app.settings.models ||= {}, have = M.downloaded(), eng = app.plan.engine, r1 = M.ls.get('cpuTps');
+    const radio = (label, sub, on, cb, ok = true) => { const x = li(label, sub, `<span class="radio ${on ? 'on' : ''}"></span>`); if (!ok) x.classList.add('off'); x.onclick = cb; b.append(x); }, change = async (k, v) => { pr[k] = v; await save(); await replan(); show(); S.need = true; };
+    b.append(h3('動かし方')); const ch = pr.engine || '', reset = v => { const z = M.ls.get('tune', {}); z.gpuBad = 0; M.ls.set('tune', z); return change('engine', v); };
+    radio(`自動（今は${eng === 'cpu' ? '軽量エンジン' : 'GPU'}）`, 'スマホでは軽量エンジンから始めます', !ch, () => change('engine', ''));
+    radio('軽量エンジン（CPU）', d.cpu ? 'GPUを使わない、落ちにくい方。最初に試すのはこちら' : 'このブラウザでは使えません', ch === 'cpu', () => d.cpu ? change('engine', 'cpu') : toast('このブラウザでは使えません'), d.cpu);
+    radio('GPU（WebLLM）', d.gpu ? '動けば速く、大きいモデルも選べます。端末によっては途中で落ちます' : 'このブラウザではWebGPUを使えません', ch === 'gpu', async () => { if (!d.gpu) return toast('このブラウザではWebGPUを使えません'); if (d.mobile && ch !== 'gpu' && !await confirmBox('GPUで動かしますか？\n\n端末によっては、読み込みや回答の途中で画面が落ちます。2回落ちたら、自動で軽量エンジンに戻します。', '使う')) return; reset('gpu'); }, d.gpu);
+    b.append(p(`${d.gpu ? `WebGPU：使えます／メモリの見積もり：約${d.ram}GB${eng === 'gpu' ? `／モデルに使う目安：${lim}MBまで${t.cap ? '（落ちた記録があるので下げています）' : t.up > 1 ? '（安定しているので上げています）' : ''}` : ''}` : 'WebGPU：使えません'}${eng === 'cpu' ? `／並列計算：${d.iso ? '使えます' : '使えません（一度閉じて開き直すと使えることがあります）'}` : ''}`));
+    if (eng === 'cpu' && r1) b.append(p(`この端末での実測：${r1.tps.toFixed(1)} tok/s（並列${r1.threads}）`)); if (eng === 'gpu' && t.tps) b.append(p(`最近の実測：${t.tps.toFixed(1)} tok/s`));
     const list = (role, title, rows, extra) => {
       b.append(h3(title)); const auto = (role === 'math' ? null : M.recommend(rows, d, role === 'code' ? 1.25 : 1));
-      const add = (id, label, sub, on, ok = true) => { const x = li(label, sub, `<span class="radio ${on ? 'on' : ''}"></span>`); if (!ok) x.classList.add('off'); x.onclick = async () => { if (!ok) return toast('この端末のメモリの目安を超えるので選べません'); pr[role] = id; await save(); await replan(); show(); S.need = true; }; b.append(x); };
-      if (auto) add('', `自動（${auto.label}）`, 'この端末で動く一番強いもの', !pr[role]); if (extra) add(extra[0], extra[1], extra[2], role === 'math' ? !pr[role] : pr[role] === extra[0]);
-      for (const m of [...rows].sort((a, b) => (b.vram <= lim) - (a.vram <= lim))) { const ok = m.vram <= lim; if (!ok && m.vram > lim * 3 && !have.includes(m.id)) continue; add(m.id, m.label, `約${m.gb}GB・使用メモリ目安${Math.round(m.vram)}MB${have.includes(m.id) ? '・ダウンロード済み' : ''}${ok ? '' : '・目安超え'}`, pr[role] === m.id, ok); }
+      if (auto) radio(`自動（${auto.label}）`, 'この端末で動く一番強いもの', !pr[role], () => change(role, '')); if (extra) radio(extra[1], extra[2], role === 'math' ? !pr[role] : pr[role] === extra[0], () => change(role, extra[0]));
+      for (const m of [...rows].sort((a, b) => (b.vram <= lim) - (a.vram <= lim))) { const ok = m.vram <= lim; if (!ok && m.vram > lim * 3 && !have.includes(m.id)) continue; radio(m.label, `約${m.gb}GB・使用メモリ目安${Math.round(m.vram)}MB${have.includes(m.id) ? '・ダウンロード済み' : ''}${ok ? '' : '・目安超え'}`, pr[role] === m.id, () => ok ? change(role, m.id) : toast('この端末のメモリの目安を超えるので選べません'), ok); }
     };
-    if (d.gpu) {
-      list('chat', '会話用', app.cat.chat); list('code', 'コード用', app.cat.code, ['none', '使わない', '会話用モデルとカセットで答えます']); list('math', '計算補助用（文章題の式を立てる係）', app.cat.math, ['', '使わない', '会話用モデルが式を立てます']);
-      b.append(p('メモリに載せるのは常に1つだけで、話の内容で自動的に入れ替えます。まだ端末に無いモデルは、次に開いた時にダウンロードします。'));
-      const need = ['chat', 'code', 'math'].filter(r => app.plan[r] && !have.includes(app.plan[r].id));
-      b.append(row(...(need.length ? [btn(`開き直してダウンロード（約${need.reduce((s, r) => s + app.plan[r].gb, 0).toFixed(1)}GB）`, async () => { await db.kset('fetch', need); location.reload(); }, 'go')] : [btn('このモデルを載せ直す', async () => { closeSheet(); try { await brains.start('chat'); } catch (e) { toast(clip(e.message, 80)); } })])), ...(t.cap || t.up > 1 || t.smallCtx ? [btn('落ちた記録を消して上限を戻す', async () => { M.ls.del('tune'); await replan(); show(); })] : []))
-      if (have.length) { b.append(h3('ダウンロード済みを消す')); for (const id of have) { const m = M.find(app.cat, id), x = li(m?.label || id, '', svg('del')); x.onclick = async () => { if (!await confirmBox(`${m?.label || id} を端末から消しますか？\n使う時はもう一度ダウンロードが必要です。`, '消す', true)) return; if (brains.cur?.id === id) { await brains.cur.unload(); brains.cur = null; } const w = new Worker(new URL('./brain/webllm-worker.js', import.meta.url), { type: 'module' }); w.onmessage = async e => { w.terminate(); if (e.data.ev === 'deleted') { M.markDownloaded(id, false); await replan(); show(); app.bs = { s: 'none' }; paintState(); } else toast('消せませんでした'); }; w.postMessage({ op: 'delete', model: id }); }; b.append(x); } }
+    if (eng === 'gpu') { list('chat', '会話用', app.cat.chat); list('code', 'コード用', app.cat.code, ['none', '使わない', '会話用モデルとカセットで答えます']); list('math', '計算補助用（文章題の式を立てる係）', app.cat.math, ['', '使わない', '会話用モデルが式を立てます']); }
+    else if (d.cpu) {
+      b.append(h3('会話用')); for (const m of app.cat.cpu.chat) { const ok = m.ram <= d.ram, bad = t.cpuBad?.[m.id]; radio(m.label, `約${m.gb}GB・使用メモリ約${m.mem}MB・${m.note}${have.includes(m.id) ? '・ダウンロード済み' : ''}${bad ? '・前回落ちました' : ok ? '' : '・目安超え'}`, app.plan.chat?.id === m.id, () => { if (!ok) return toast('この端末のメモリの目安を超えるので選べません'); if (bad) { const z = M.ls.get('tune', {}); delete z.cpuBad[m.id]; M.ls.set('tune', z); } change('cpuChat', m.id); }, ok); }
+      const c = app.cat.cpu.code[0]; b.append(h3('コード用')); radio(c.label, `約${c.gb}GB・コードの話の時だけ入れ替えます${have.includes(c.id) ? '・ダウンロード済み' : ''}`, pr.cpuCode !== 'none', () => change('cpuCode', '')); radio('使わない', '会話用モデルとカセットで答えます', pr.cpuCode === 'none', () => change('cpuCode', 'none'));
+      if (t.cpuLv) b.append(p(`前に途中で落ちたので、軽くして動かしています（段階${t.cpuLv}／3）。`));
     }
+    if (app.plan.chat) {
+      b.append(p('メモリに載せるのは常に1つだけで、話の内容で自動的に入れ替えます。まだ端末に無いモデルは、次に開いた時にダウンロードします。'));
+      const need = ['chat', 'code', 'math'].filter(r => app.plan[r] && !have.includes(app.plan[r].id)), other = !need.length && brains.cur?.id !== app.plan.chat.id && brains.cur?.id !== app.plan.code?.id;
+      b.append(row(...(need.length ? [btn(`開き直してダウンロード（約${need.reduce((s, r) => s + app.plan[r].gb, 0).toFixed(1)}GB）`, async () => { await db.kset('fetch', need); sessionStorage.setItem('zero.skip', '1'); location.reload(); }, 'go')] : [btn(other ? 'このモデルに切り替える' : 'このモデルを載せ直す', async () => { closeSheet(); try { if (brains.cur) { await brains.cur.unload(); brains.cur = null; } await brains.start('chat'); await replan(); } catch (e) { toast(clip(e.message, 80)); } }, other ? 'go' : '')]), ...(t.cap || t.up > 1 || t.smallCtx || t.cpuLv ? [btn('落ちた記録を消す', async () => { M.ls.set('tune', { v: 2 }); await replan(); show(); })] : [])));
+    }
+    b.append(h3('うまく動かない時'), p('どこまで進んで止まったかの記録です。コピーして、直してくれる人に渡せます。会話や記憶の中身は入っていません。'), row(btn('診断をコピー', copyDiag), btn('中身を見る', () => pushSheet('診断', z => { const q = el('<pre class="diag" style="white-space:pre-wrap;word-break:break-all;font-size:12px;user-select:text;-webkit-user-select:text"></pre>'); q.textContent = diag(); z.append(q); }))));
+    if (have.length) { b.append(h3('ダウンロード済みを消す')); for (const id of have) { const m = M.find(app.cat, id), x = li(m?.label || id, m?.cpu ? '軽量エンジン用' : 'GPU用', svg('del')); x.onclick = async () => { if (!await confirmBox(`${m?.label || id} を端末から消しますか？\n使う時はもう一度ダウンロードが必要です。`, '消す', true)) return; if (brains.cur?.id === id) { await brains.cur.unload(); brains.cur = null; app.bs = { s: 'none' }; paintState(); } const w = new Worker(new URL(m?.cpu ? './over/over-worker.js' : './brain/webllm-worker.js', import.meta.url), { type: 'module' }); w.onmessage = async e => { w.terminate(); if (e.data.ev === 'deleted') { M.markDownloaded(id, false); await replan(); show(); } else toast('消せませんでした'); }; w.postMessage(m?.cpu ? { op: 'delete', id } : { op: 'delete', model: id }); }; b.append(x); } }
     const o = el('<div></div>'); b.append(o); try { (await import('./over.js')).panel(o, { app, brains, li, h3, p, row, btn, save, show, toast, confirmBox, closeSheet }); } catch (e) { console.warn(e); }
     b.append(p(`WebLLM ${app.cat?.webllm || ''}`));
   },

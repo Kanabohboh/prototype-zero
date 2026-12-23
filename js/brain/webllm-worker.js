@@ -13,6 +13,12 @@ port.onmessage = async ({ data: d }) => {
       engine = new webllm.MLCEngine({ appConfig: { ...base, model_list: [rec] }, logLevel: 'WARN', initProgressCallback: p => post({ ev: 'progress', p: p.progress, text: p.text }) });
       await engine.reload(d.model, { context_window_size: d.ctx });
       post({ ev: 'ready' });
+    } else if (d.op === 'fetch') { // WebLLMが後で探すのと同じ置き場・同じ名前で、ファイルだけを先に置く
+      const base = d.appConfig || webllm.prebuiltAppConfig, rec = base.model_list.find(m => m.model_id === d.model); let root = rec.model.endsWith('/') ? rec.model : rec.model + '/'; if (!/.+\/resolve\/.+\//.test(root)) root += 'resolve/main/'; const at = n => new URL(n, root).href;
+      const put = async (box, url) => { const c = await caches.open(box); for (let n = 0; !await c.match(url); n++) try { await c.add(url); } catch (e) { if (n >= 4 || /quota/i.test(e.name + e.message)) throw e; await new Promise(r => setTimeout(r, 1000 * 2 ** n)); } return c.match(url); };
+      const cfg = await (await put('webllm/config', at('mlc-chat-config.json'))).json(); if (rec.model_lib.startsWith('http') && !rec.model_lib.includes('localhost')) await put('webllm/wasm', rec.model_lib);
+      const files = cfg.tokenizer_files || []; await put('webllm/model', at(files.includes('tokenizer.json') ? 'tokenizer.json' : 'tokenizer.model')); const recs = (await (await put('webllm/model', at('tensor-cache.json'))).json()).records, all = recs.reduce((s, r) => s + r.nbytes, 0); let got = 0;
+      for (const r of recs) { await put('webllm/model', at(r.dataPath)); got += r.nbytes; post({ ev: 'progress', p: got / all, text: `${Math.round(got / 1e6)}MB / ${Math.round(all / 1e6)}MB` }); } post({ ev: 'fetched' });
     } else if (d.op === 'gen') {
       stopped = false; const t0 = performance.now(); let first = 0, n = 0, usage = null, reason = '';
       const it = await engine.chat.completions.create({
