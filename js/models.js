@@ -103,21 +103,25 @@ export function engine(dev, prefs = {}) {
 // 見積もりより大きくても、この端末で実際に載って、落ちたことも遅すぎたことも無いものは使い続ける
 const proven = m => downloaded().includes(m.id) && !ls.get('tune', {}).bad?.[m.id] && !ls.get('slow', {})[m.id];
 const own = (auto, rows) => { const best = [...rows].filter(m => downloaded().includes(m.id)).sort((a, b) => b.rank - a.rank)[0]; return best && (!auto || best.rank > auto.rank || !downloaded().includes(auto.id)) ? best : auto; };
+// 自分で選んだモデルは、目安を超えていても使う。落ちた時だけ、選んだ設定は残したまま、一時的に自動の方で動かす
+export const fell = m => !!m && !!(m.cpu ? ls.get('tune', {}).cpuBad : ls.get('tune', {}).bad)?.[m.id];
+const chosen = (rows, id) => { const m = rows.find(x => x.id === id); return m && !fell(m) ? m : null; };
+export function retry(id) { const t = ls.get('tune', {}); if (t.bad) delete t.bad[id]; if (t.cpuBad) delete t.cpuBad[id]; t.gpuBad = 0; ls.set('tune', t); } // 選び直したら、もう一度試す
 export function cpuAuto(c, dev) { const t = ls.get('tune', {}), room = dev.ram * 1024 * 0.11 * (t.cpuUp ? 1.6 : 1); return [...c.cpu.chat].filter(m => !m.mine && !t.cpuBad?.[m.id] && m.mem <= room).sort((a, b) => b.rank - a.rank)[0] || c.cpu.chat[0]; }
 export function planCpu(c, dev, prefs = {}) {
-  const bad = ls.get('tune', {}).cpuBad || {}, ok = m => m && !bad[m.id] && m.ram <= dev.ram, pref = c.cpu.chat.find(m => m.id === prefs.cpuChat), chat = ok(pref) ? pref : own(cpuAuto(c, dev), c.cpu.chat.filter(m => ok(m) && !m.mine));
+  const bad = ls.get('tune', {}).cpuBad || {}, ok = m => m && !bad[m.id] && m.ram <= dev.ram, pref = c.cpu.chat.find(m => m.id === prefs.cpuChat), chat = pref && !bad[pref.id] ? pref : own(cpuAuto(c, dev), c.cpu.chat.filter(m => ok(m) && !m.mine));
   return { engine: 'cpu', chat: dev.cpu === false ? null : chat, code: prefs.cpuCode === 'none' || dev.cpu === false ? null : c.cpu.code[0], math: null, ctx: cpuOpts(chat, dev).ctx };
 }
 // 余裕をもって動き続けたら、一段かしこいモデルを候補にする（知らせるだけで、選ぶのは人）。新しく候補ができた時だけ true
 export function cpuGood(c, dev, tps, id) { const t = ls.get('tune', {}); if (t.cpuUp || t.cpuLv) return null; t.cpuN = tps >= 12 ? (t.cpuN || 0) + 1 : 0; const now = cpuAuto(c, dev); if (t.cpuN >= 4) t.cpuUp = 1; ls.set('tune', t); if (!t.cpuUp) return null; const next = cpuAuto(c, dev); return next.rank > now.rank && next.id !== id ? next : null; }
 export function plan(c, dev, prefs = {}) {
   if (engine(dev, prefs) === 'cpu') return planCpu(c, dev, prefs);
-  const lim = limit(dev), chat = c.chat.find(m => m.id === prefs.chat) || own(recommend(c.chat, dev), c.chat.filter(m => m.vram <= lim || (!dev.mobile && proven(m))));
+  const lim = limit(dev), chat = chosen(c.chat, prefs.chat) || own(recommend(c.chat, dev), c.chat.filter(m => m.vram <= lim || (!dev.mobile && proven(m))));
   // コード用は余裕を多めに取る（コードは長く書かせるので）。iPhone 15級では0.5B、強い端末では自動で上がる
-  const code = prefs.code === 'none' ? null : c.code.find(m => m.id === prefs.code) || recommend(c.code, dev, 1.25);
-  const math = prefs.math ? c.math.find(m => m.id === prefs.math && m.vram <= lim) || null : null;
+  const code = prefs.code === 'none' ? null : chosen(c.code, prefs.code) || recommend(c.code, dev, 1.25);
+  const math = prefs.math ? chosen(c.math, prefs.math) : null;
   const slack = chat ? lim / chat.vram : 1;
-  return { engine: 'gpu', chat, code: code && code.vram <= lim ? code : null, math, ctx: ls.get('tune', {}).smallCtx ? 2048 : !dev.mobile || (slack >= 1.4 && ls.get('tune', {}).gpuOk) ? 4096 : 2048 };
+  return { engine: 'gpu', chat, code: code && (code.vram <= lim || code.id === prefs.code) ? code : null, math, ctx: ls.get('tune', {}).smallCtx ? 2048 : !dev.mobile || (slack >= 1.4 && ls.get('tune', {}).gpuOk) ? 4096 : 2048 };
 }
 export const downloaded = () => ls.get('have', []);
 export const markDownloaded = (id, on = true) => ls.set('have', on ? [...new Set([...downloaded(), id])] : downloaded().filter(x => x !== id));

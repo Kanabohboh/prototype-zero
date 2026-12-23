@@ -1,5 +1,5 @@
 // 連携の画面。PC側はQRと端末の一覧、スマホ側は読み取りと状態。
-import { esc, clip } from '../text.js';
+import { esc, clip } from '../text.js'; import { TEXT } from './sync.js';
 const TELL = 'やりとりは、インターネット上の公開の中継所を通ります。中身はスマホとPCだけが読める鍵で暗号化します。中継所に分かるのは、通信している時刻・量・IPアドレスです。';
 export function hostPage(b, u) {
   const { app, host, brains, h3, p, row, btn, li, sw, svg, el, toast, confirmBox, save, awake, closeSheet } = u, box = el('<div></div>'), list = el('<div></div>'); b.append(box, list); let shown = '', timer, showing = false;
@@ -13,13 +13,13 @@ export function hostPage(b, u) {
   const draw = () => {
     if (!box.isConnected) return stop(); if (showing && !host.q) showing = false; if (showing) tickText();
     else { const c = brains.has('chat') && brains.plan.chat; box.replaceChildren(p(c ? `今の頭脳は ${c.label} です。スマホからの質問に、このPCが答えます。` : '先に、この画面を閉じて「ダウンロードして始める」を押してください。モデルが入ると、スマホの頭脳になれます。'), row(btn(host.devs.length ? '別のスマホをつなぐ' : 'スマホとつなぐ（QRを出す）', () => qr().catch(e => { showing = false; draw(); toast(clip(e.message, 80)); }), 'go')), p(TELL)); }
-    list.replaceChildren(); if (!host.devs.length) return; list.append(h3('つながっているスマホ')); for (const d of host.devs) { const on = Date.now() - (d.seen || 0) < 90000, x = li(d.name, `${on ? '接続中' : '今は離れています'}・${new Date(d.at).toLocaleDateString('ja-JP')} に登録`, svg('del')); x.setAttribute('aria-label', `${d.name}の連携を外す`); x.onclick = async () => { if (await confirmBox(`${d.name} との連携を外しますか？\nもう一度つなぐにはQRが必要です。`, '外す', true)) { await host.remove(d); draw(); } }; list.append(x); }
+    list.replaceChildren(); if (!host.devs.length) return; list.append(h3('つながっているスマホ')); for (const d of host.devs) { const on = Date.now() - (d.seen || 0) < 90000, x = li(d.name, `${on ? '接続中' : '今は離れています'}・${new Date(d.at).toLocaleDateString('ja-JP')} に登録`, svg('del')); x.setAttribute('aria-label', `${d.name}の連携を外す`); x.onclick = async () => { if (await confirmBox(`${d.name} との連携を外しますか？\nもう一度つなぐにはQRが必要です。`, '外す', true)) { await host.remove(d); draw(); } }; list.append(x, sw('チャットを同じにする', d.share ? `今の様子：${TEXT[d.sync?.state] || "相手を待っています"}` : `入れると、このPCと${d.name}のチャットが両方で開けます。自分のスマホだけにしてください`, d.share, v => { host.setShare(d, v); })); }
     list.append(p(host.up ? `中継所：${host.mesh.relays.length}か所のうち${host.up}か所につながっています` : '中継所につながっていません。インターネットの接続か、会社や学校の通信制限を確かめてください。')); list.append(h3('待ち受け画面'), sw('さわらない時はアバターを大きく出す', '2分さわらないと、黒い背景にアバターだけを出します。マウスを動かすと戻ります', app.settings.saver !== false, v => { app.settings.saver = v; save(); }), row(btn('今すぐ全画面で出す', () => { closeSheet(); app.saver?.enter(true); })), h3('使えるようにしておくこと'), sw('画面を消さない（スリープを防ぐ）', 'このページが見えている間だけ効きます', app.settings.pcAwake !== false, v => { app.settings.pcAwake = v; save(); if (v) awake(); }), p('このページは開いたままにしてください。別の作業をする時は、タブを閉じずに別のウィンドウに分けておくと止まりにくくなります。PCがスリープすると答えられないので、Windowsの設定で「電源接続時はスリープしない」にしておくと安心です。'));
   };
   app.linkView = draw; timer = setInterval(() => box.isConnected ? (showing ? tickText() : 0) : stop(), 1000); draw();
 }
 export function phonePage(b, u) {
-  const { app, pc, pairWith, h3, p, row, btn, el, toast, confirmBox, closeSheet } = u, box = el('<div></div>'); b.append(box); let stream = null, busy = false;
+  const { app, pc, pairWith, h3, p, row, btn, sw, save, el, toast, confirmBox, closeSheet } = u, box = el('<div></div>'); b.append(box); let stream = null, busy = false;
   const off = () => { stream?.getTracks().forEach(t => t.stop()); stream = null; };
   const go = async text => { if (busy) return; busy = true; off(); const st = p('つないでいます'); box.replaceChildren(h3('接続中'), el('<div class="prog"><i style="width:35%"></i></div>'), st); try { await pairWith(text, t => { st.textContent = t; }); closeSheet(); } catch (e) { busy = false; box.replaceChildren(p(e.message), row(btn('もう一度QRを読む', scan, 'go'), btn('戻る', draw))); } };
   const scan = async () => {
@@ -33,7 +33,7 @@ export function phonePage(b, u) {
   const draw = () => {
     if (!box.isConnected) { if (app.linkView === draw) app.linkView = null; return off(); } if (busy || stream || box.querySelector('input')) return;
     if (!pc.on) return box.replaceChildren(p('PCのブラウザで、このページと同じアドレスを開き、「スマホとつなぐ」を押すとQRが出ます。読むのは最初の1回だけです。'), row(btn('QRを読む', scan, 'go'), btn('リンクを貼る', paste)), p(TELL));
-    const i = pc.info || {}; box.replaceChildren(h3({ ok: 'PCとつながっています', find: 'PCを探しています', away: 'PCが見つかりません' }[pc.state] || 'PC'), p(pc.state === 'ok' ? `会話用：${i.chat?.label || 'PCで準備中'}／コード用：${i.code?.label || '会話用で代わりに答えます'}` : pc.state === 'away' ? `PCの電源が入っていて、ゼロのページが開いたままか確かめてください。${pc.mesh?.up ? '' : 'このスマホが中継所につながっていないようです。電波も確かめてください。'}` : '少し待ってください。'), p('性格・カセット・蓄え・会話の記録は、このスマホの中にあります。PCへ送るのは、その返事に必要な文だけです。PCは答え終わると数分で捨て、保存しません。'), p(TELL), row(btn('つなぎ直す', () => { pc.mesh?.kick(); pc.set('find'); pc.hello(); }), btn('連携をやめる', async () => { if (await confirmBox('PCとの連携をやめますか？\nもう一度つなぐにはQRが必要です。', 'やめる', true, '戻る')) { await pc.forget(); draw(); } }, 'ng')));
+    const i = pc.info || {}; box.replaceChildren(h3({ ok: 'PCとつながっています', find: 'PCを探しています', away: 'PCが見つかりません' }[pc.state] || 'PC'), p(pc.state === 'ok' ? `会話用：${i.chat?.label || 'PCで準備中'}／コード用：${i.code?.label || '会話用で代わりに答えます'}` : pc.state === 'away' ? `PCの電源が入っていて、ゼロのページが開いたままか確かめてください。${pc.mesh?.up ? '' : 'このスマホが中継所につながっていないようです。電波も確かめてください。'}` : '少し待ってください。'), sw('チャットをPCと同じにする', app.settings.syncChats !== false ? `今の様子：${TEXT[pc.sync?.state] || '相手を待っています'}` : '切っています。それぞれの端末のチャットは残ります', app.settings.syncChats !== false, async v => { app.settings.syncChats = v; await save(); pc.sync?.hello(); }), p('チャットは、足りない分を互いに渡して両方に残します。片方のデータが消えても、もう片方から戻ります。自分で「削除」したものだけは、両方から消えます。40万文字を超えるファイルは合わせません。性格・カセット・蓄えは、このスマホの中だけにあります。'), p(TELL), row(btn('つなぎ直す', () => { pc.mesh?.kick(); pc.set('find'); pc.hello(); }), btn('連携をやめる', async () => { if (await confirmBox('PCとの連携をやめますか？\nもう一度つなぐにはQRが必要です。', 'やめる', true, '戻る')) { await pc.forget(); draw(); } }, 'ng')));
   };
   app.linkView = draw; draw(); if (app.pairText) { const t = app.pairText; app.pairText = null; go(t); }
 }

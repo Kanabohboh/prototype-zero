@@ -1,21 +1,21 @@
-// スマホ側：PCを頭脳として使う。性格・カセット・蓄え・道具はスマホのままで、組み立てた文脈だけをPCへ送る。
-import * as db from '../db.js'; import * as M from '../models.js'; import { Brain } from '../brain/brain.js'; import { Mesh, Channel, fromQR, newPair, pubOf, agree, rid, unb64 } from './wire.js';
+// スマホ側：PCを頭脳として使う。性格・カセット・蓄え・道具はスマホのままで、組み立てた文脈をPCへ送る。チャットは両方で同じになるように合わせる（sync.js）。
+import * as db from '../db.js'; import * as M from '../models.js'; import { Brain } from '../brain/brain.js'; import { Mesh, Channel, fromQR, newPair, pubOf, agree, rid, unb64 } from './wire.js'; import { Sync } from './sync.js';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 export const readLink = t => String(t).match(/#pair=1\.([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/)?.[1] || '';
 export class Client {
-  constructor({ onChange }) { this.onChange = onChange || (() => {}); this.pc = null; this.info = null; this.state = 'none'; this.asks = new Map(); }
+  constructor({ onChange, share, onApply }) { Object.assign(this, { share: share || (() => true), onApply }); this.onChange = onChange || (() => {}); this.pc = null; this.info = null; this.state = 'none'; this.asks = new Map(); }
   get on() { return !!this.pc; }
   set(s) { if (this.state !== s) { this.state = s; M.log(`PC：${s}`); } this.onChange(); }
   async start() { this.pc = await db.kget('linkPC', null); if (this.pc) this.listen(); return !!this.pc; }
   listen() {
-    this.mesh ??= new Mesh(undefined, () => { if (this.mesh?.up) this.hello(); this.onChange(); }); this.ch?.close(); this.ch = new Channel(this.mesh, this.pc, 'a', m => this.got(m)); this.set('find'); this.hello();
+    this.mesh ??= new Mesh(undefined, () => { if (this.mesh?.up) this.hello(); this.onChange(); }); this.ch?.close(); this.ch = new Channel(this.mesh, this.pc, 'a', m => this.got(m)); this.sync?.close(); this.sync = new Sync({ send: m => this.ch?.send(m), on: () => !!this.pc && this.share(), alive: () => Date.now() - (this.heard || 0) < 45000, onApply: this.onApply, onState: () => this.onChange() }); this.set('find'); this.hello();
     if (this.wired) return; this.wired = true; let away = 0; const back = () => { if (!this.pc) return; if (away && Date.now() - away > 4000) this.mesh.kick(); away = 0; this.hello(); }; // iPhoneは画面を離れると通信を止める。戻ったらすぐつなぎ直す
     document.addEventListener('visibilitychange', () => { if (document.hidden) away = Date.now(); else back(); }); addEventListener('online', () => this.pc && this.mesh.kick()); setInterval(() => { if (!document.hidden && this.pc) this.hello(); }, 30000);
   }
   hello() { if (!this.pc || !this.ch) return; const t = this.heard || 0; this.ch.send({ op: 'hi' }); clearTimeout(this.wait); this.wait = setTimeout(() => { if (this.pc && (this.heard || 0) === t) { this.set('away'); this.ch.send({ op: 'hi' }, true); } }, 7000); }
   got(m) {
-    this.heard = Date.now(); if (m.op === 'gone') return this.forget(true);
-    if (m.op === 'here') { this.ep = m.ep; this.info = m.info; this.pc.info = m.info; clearTimeout(this.wait); this.set('ok'); for (const f of this.waiters?.splice(0) || []) f(true); } else if (this.state !== 'ok' && this.ep) this.set('ok');
+    this.heard = Date.now(); if (m.op === 'gone') return this.forget(true); if (m.op === 'sy') return this.sync?.recv(m);
+    if (m.op === 'here') { this.ep = m.ep; this.info = m.info; this.pc.info = m.info; clearTimeout(this.wait); this.set('ok'); if (m.sy) this.sync?.hello(m.sy); else if (!this.share()) this.sync?.set('off'); else if (this.sync?.state !== 'busy') this.sync?.ask(); for (const f of this.waiters?.splice(0) || []) f(true); } else if (this.state !== 'ok' && this.ep) this.set('ok');
     if (m.op === 'here') { for (const a of this.asks.values()) a(m); } else this.asks.get(m.id)?.(m);
   }
   // QRの秘密から鍵を作る。スマホは新しい鍵で声をかけ、PCが応えたら完了
@@ -29,7 +29,7 @@ export class Client {
       await db.kset('linkPC', { key: k.key, topic: k.topic, id: m.id, at: Date.now() }); navigator.storage?.persist?.().catch(() => {}); M.log('PCとつながった');
     } catch (e) { this.ch?.close(); this.ch = null; this.pc = null; this.set('none'); throw e; } finally { ch.close(); }
   }
-  async forget(byPC) { if (!byPC) await this.ch?.send({ op: 'bye' }, true); await sleep(200); this.ch?.close(); this.ch = this.pc = this.info = null; await db.kset('linkPC', null); this.mesh?.close(); this.mesh = null; this.set('none'); this.onGone?.(byPC); }
+  async forget(byPC) { this.sync?.close(); this.sync = null; if (!byPC) await this.ch?.send({ op: 'bye' }, true); await sleep(200); this.ch?.close(); this.ch = this.pc = this.info = null; await db.kset('linkPC', null); this.mesh?.close(); this.mesh = null; this.set('none'); this.onGone?.(byPC); }
   async reach(ms = 8000) { if (this.state === 'ok' && Date.now() - (this.heard || 0) < 45000) return true; let t; const ok = await new Promise(r => { (this.waiters ??= []).push(r); this.hello(); const again = setInterval(() => this.hello(), 2500); t = setTimeout(() => r(false), ms); this.stopAgain = () => clearInterval(again); }); clearTimeout(t); this.stopAgain?.(); return ok; }
   // 追加学習のお手本を、暗号化したままPCへ。中継所の1通の上限に収まるよう、小分けにして受け取りを確かめながら送る
   async teach(items) {

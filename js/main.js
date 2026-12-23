@@ -9,8 +9,8 @@ export const brains = app.brains = new Brains({ onState: s => { app.bs = s; pain
 export const agent = app.agent = new Agent({ brains, settings: app.settings, onEvent: e => { if (e.type === 'timer') armTimers(); if (e.type === 'over' && e.stats.n > 1) import('./over.js').then(o => o.record(e.stats)); } });
 
 /* ---------- PCとスマホの連携（js/link/） ---------- */
-export const host = app.host = new Host({ brains, busy: () => !!app.run || !!app.loading, onChange: () => { paintState(); app.linkView?.(); app.saver?.pace(); }, onNew: d => { toast(`${d.name} とつながりました`); awake(); } });
-export const pc = app.pc = brains.pc = new Client({ onChange: () => { paintState(); app.linkView?.(); } });
+export const host = app.host = new Host({ brains, busy: () => !!app.run || !!app.loading, onChange: () => { paintState(); app.linkView?.(); app.saver?.pace(); }, onNew: d => { toast(`${d.name} とつながりました`); awake(); }, onApply: { chats: x => synced(x), file: f => F.index(f) } });
+export const pc = app.pc = brains.pc = new Client({ share: () => app.settings.syncChats !== false, onApply: { chats: x => synced(x), file: f => F.index(f) }, onChange: () => { paintState(); app.linkView?.(); } });
 host.onTeach = d => { clearTimeout(app.tt); app.tt = setTimeout(async () => toast(`${d.name} からお手本が届きました（全部で${(await teach.all()).length}件）`), 800); };
 pc.onGone = by => { if (by) toast('PC側で連携が外されました'); replan().then(layout); };
 let lockW; export async function awake() { if (!host.devs.length || app.settings.pcAwake === false || document.hidden || lockW) return; try { lockW = await navigator.wakeLock?.request('screen'); lockW?.addEventListener('release', () => { lockW = null; }); } catch {} } // 頭脳側のPCを眠らせない（このページが見えている間だけ効く）
@@ -154,6 +154,16 @@ function paintAttached() { $('#attached').replaceChildren(...app.pending.map(f =
 document.addEventListener('dragover', e => e.preventDefault()); document.addEventListener('drop', async e => { e.preventDefault(); for (const f of e.dataTransfer?.files || []) await attach(f); });
 const vv = window.visualViewport; if (vv) { const f = () => { const kb = innerHeight - vv.height > 120; document.body.classList.toggle('kb', kb); document.documentElement.style.setProperty('--h', kb ? vv.height + 'px' : '100dvh'); if (kb) { scrollTo(0, 0); $('#app').style.top = vv.offsetTop + 'px'; if (near()) toEnd(); } else $('#app').style.top = '0'; }; vv.addEventListener('resize', f); vv.addEventListener('scroll', f); }
 
+/* ---------- つないだ相手と合わせたチャットを、画面に反映する ---------- */
+const sharing = () => pc.on ? app.settings.syncChats !== false : host.devs.some(d => d.share);
+const fresh = new Set(); let st2;
+function synced(ids) { for (const c of ids) fresh.add(c); clearTimeout(st2); st2 = setTimeout(show2, 120); }
+async function show2() {
+  app.redraw?.(); const id = app.chat?.id; if (!id || !fresh.has(id)) { fresh.clear(); return; } if (app.run || log.querySelector('textarea')) return void (st2 = setTimeout(show2, 600)); // 答えている間と、書き直している間は待つ
+  fresh.clear(); const c = await db.get('chats', id); if (app.chat?.id !== id || app.run) return; if (!c) { newChat(); return toast('このチャットは、つないだ相手の側で削除されました'); }
+  const ms = await db.byChat(id), fs = (await db.all('files')).filter(f => f.chat === id); if (app.chat?.id !== id || app.run) return void synced([id]); const n = near(), y = scroll.scrollTop; app.chat = c; for (const f of fs) app.files.set(f.id, f); app.msgs = ms; repaint(); if (n) toEnd(); else scroll.scrollTop = y;
+}
+
 /* ---------- チャットの一覧 ---------- */
 const drawer = $('#drawer');
 export function closeDrawer() { drawer.classList.remove('on'); drawer.inert = true; $('#shade').classList.remove('on'); }
@@ -165,11 +175,11 @@ $('#bMenu').onclick = async () => {
   const list = drawer.querySelector('.list'), q = drawer.querySelector('input'); const draw = async () => {
     const cs = (await db.all('chats')).sort((a, b) => b.at - a.at), s = norm(q.value.trim()); let hit = cs.map(c => ({ c }));
     if (s) { const by = new Map(); for (const m of await db.all('msgs')) { const p = norm(m.text).indexOf(s); if (p >= 0 && !by.has(m.chat)) by.set(m.chat, clip(m.text.slice(Math.max(0, p - 12)), 40)); } hit = cs.filter(c => norm(c.title).includes(s) || by.has(c.id)).map(c => ({ c, sub: by.get(c.id) })); }
-    list.replaceChildren(...(hit.length ? hit.map(({ c, sub }) => { const d = el(`<div class="ch ${c.id === app.chat?.id ? 'on' : ''}"><button class="t"><span></span>${sub ? '<small></small>' : ''}</button><button class="ic" data-a="exp" aria-label="書き出す">${svg('share')}</button><button class="ic" data-a="del" aria-label="削除">${svg('del')}</button></div>`); d.querySelector('span').textContent = c.title; if (sub) d.querySelector('small').textContent = sub; d.onclick = async e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'del') { if (await confirmBox(`「${c.title}」を削除しますか？\n覚えたこと（蓄え）は残ります。`, '削除', true)) { await deleteChat(c.id); draw(); } } else if (a === 'exp') exportChat(c); else { closeDrawer(); openChat(c.id); } }; return d; }) : [el(`<p class="dim" style="padding:12px;font-size:14px">${s ? '見つかりませんでした。' : 'まだチャットはありません。'}</p>`)]));
-  }; let dt; q.oninput = () => { clearTimeout(dt); dt = setTimeout(draw, 150); }; await draw(); drawer.querySelector('[data-x]').onclick = () => { closeDrawer(); openSettings(); };
+    list.replaceChildren(...(hit.length ? hit.map(({ c, sub }) => { const d = el(`<div class="ch ${c.id === app.chat?.id ? 'on' : ''}"><button class="t"><span></span>${sub ? '<small></small>' : ''}</button><button class="ic" data-a="exp" aria-label="書き出す">${svg('share')}</button><button class="ic" data-a="del" aria-label="削除">${svg('del')}</button></div>`); d.querySelector('span').textContent = c.title; if (sub) d.querySelector('small').textContent = sub; d.onclick = async e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'del') { if (await confirmBox(`「${c.title}」を削除しますか？\n${sharing() ? `つないでいる${app.dev.mobile ? 'PC' : 'スマホ'}からも消えます。` : ''}覚えたこと（蓄え）は残ります。`, '削除', true)) { await deleteChat(c.id); draw(); } } else if (a === 'exp') exportChat(c); else { closeDrawer(); openChat(c.id); } }; return d; }) : [el(`<p class="dim" style="padding:12px;font-size:14px">${s ? '見つかりませんでした。' : 'まだチャットはありません。'}</p>`)]));
+  }; app.redraw = () => drawer.classList.contains('on') && draw(); let dt; q.oninput = () => { clearTimeout(dt); dt = setTimeout(draw, 150); }; await draw(); drawer.querySelector('[data-x]').onclick = () => { closeDrawer(); openSettings(); };
   drawer.inert = false; drawer.classList.add('on'); $('#shade').classList.add('on');
 };
-export async function deleteChat(id) { for (const m of await db.byChat(id)) await db.del('msgs', m.id); for (const f of await db.all('files')) if (f.chat === id) await F.remove(f.id); await db.del('chats', id); if (app.chat?.id === id) newChat(); }
+export async function deleteChat(id) { for (const f of await db.dropChat(id)) await lib.remove('file:' + f.id); if (app.chat?.id === id) newChat(); }
 async function exportChat(c) { const ms = await db.byChat(c.id), fs = (await db.all('files')).filter(f => f.chat === c.id); const j = JSON.stringify({ app: 'prototype-zero', type: 'chat', v: 1, chat: c, msgs: ms, files: fs }, null, 1); F.download(`${clip(c.title, 20).replace(/[\\/:*?"<>|…]/g, '')}.zero-chat.json`, j); toast('チャットを書き出しました'); }
 export async function importChat(j) { const id = uid(), map = new Map(); for (const f of j.files || []) { const n = 'f' + uid(); map.set(f.id, n); const r = { ...f, id: n, chat: id, from: undefined }; await db.put('files', r); await F.index(r); } await db.put('chats', { ...j.chat, id, at: Date.now() }); for (const m of j.msgs) await db.put('msgs', { ...m, id: uid(), chat: id, files: m.files?.map(x => map.get(x)).filter(Boolean), diff: undefined }); return id; }
 
@@ -238,7 +248,7 @@ const baseReady = ready.then(() => cas.ensureBase()).catch(e => { console.warn(e
 ready.then(() => { if (host.devs.length) setTimeout(() => { if ($('#popup')?.classList.contains('on')) $('#yes').click(); }, 12000); }).catch(() => {}); // スマホの頭脳になっているPCは、返事が無くても12秒で起動する
 const skip = sessionStorage.getItem('zero.skip'); sessionStorage.removeItem('zero.skip'); await runBoot(ready, !!skip || !!readLink(location.hash)); await ready.catch(() => {});
 if (!app.dev.mobile) app.saver = setupSaver({ app, host, avatar, layout }); app.up = true; paintState(); paintMic(); grow(); layout(); await new Promise(r => setTimeout(r, 850)); $('#app').classList.add('on'); $('#app').inert = false; setTimeout(() => wrap.classList.add('quick'), 1200);
-if (app.crash) toast(app.crash.action === 'over' ? '前回オーバーモデルの途中で落ちたので、通常に戻しました' : app.crash.action === 'cpu' ? `前回途中で落ちたようなので、もっと軽くして動かします` : app.plan.engine === 'cpu' ? '前回GPUで落ちたようなので、GPUを使わない軽量エンジンにしました' : app.crash.action === 'ctx' ? '前回、回答中に落ちたようなので、文脈を短くしました' : `前回メモリ不足で落ちたようなので、${app.plan.chat ? app.plan.chat.label + ' に下げました' : 'モデルを外しました'}`);
+if (app.crash) toast(app.crash.action === 'over' ? '前回オーバーモデルの途中で落ちたので、通常に戻しました' : app.crash.action === 'cpu' ? `前回途中で落ちたようなので、もっと軽くして動かします` : app.plan.engine === 'cpu' ? '前回GPUで落ちたようなので、GPUを使わない軽量エンジンにしました' : app.crash.action === 'ctx' ? '前回、回答中に落ちたようなので、文脈を短くしました' : `前回メモリ不足で落ちたようなので、${app.plan.chat ? app.plan.chat.label + ' で動かします。選んだ設定は残しています' : 'モデルを外しました'}`);
 if (app.lost) toast('前回のカセット読み込みが途中で止まっていたので、片付けました。もう一度差してください');
 await baseReady; if (app.baseErr) toast('底上げ用カセットを読み込めませんでした。通信できる所で開き直してください');
 addEventListener('hashchange', () => { if (readLink(location.hash)) { app.pairText = location.hash; history.replaceState(null, '', location.pathname + location.search); openSettings('link'); } });

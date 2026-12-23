@@ -1,13 +1,13 @@
 // PC側：スマホから届いた文脈を、このページで動いているモデルに読ませて、答えを返す係。
-// 受け取った文は、答え終わって数分で捨てる。保存も記録もしない。できるのは「文を作る」ことだけで、PCのファイルや操作には触れない。
-import * as db from '../db.js'; import * as M from '../models.js'; import * as teach from '../teach.js'; import { Mesh, Channel, fromQR, newPair, pubOf, agree, rand, rid, b64 } from './wire.js';
+// 質問のために受け取った文は、答え終わって数分で捨てる。できるのは「文を作る」ことと、許した相手とチャットを合わせること（sync.js）だけで、PCのファイルや操作には触れない。
+import * as db from '../db.js'; import * as M from '../models.js'; import * as teach from '../teach.js'; import { Mesh, Channel, fromQR, newPair, pubOf, agree, rand, rid, b64 } from './wire.js'; import { Sync } from './sync.js';
 const EP = rid(); // このページを開いている間だけの合い言葉。前の伝言を流し直されても受け付けない
 export class Host {
-  constructor({ brains, busy, onChange, onNew }) { Object.assign(this, { brains, busy, onChange: onChange || (() => {}), onNew }); this.devs = []; this.jobs = new Map(); this.chain = Promise.resolve(); this.serving = null; }
-  async start() { this.devs = await db.kget('linkDevices', []); if (this.devs.length) this.listen(); return this.devs.length; }
+  constructor({ brains, busy, onChange, onNew, onApply }) { Object.assign(this, { onApply, brains, busy, onChange: onChange || (() => {}), onNew }); this.devs = []; this.jobs = new Map(); this.chain = Promise.resolve(); this.serving = null; }
+  async start() { this.devs = await db.kget('linkDevices', []); this.devs.forEach((d, i) => { d.share ??= i === 0; }); if (this.devs.length) this.listen(); return this.devs.length; }
   listen() { this.mesh ??= new Mesh(undefined, () => this.onChange()); for (const d of this.devs) this.attach(d); }
-  attach(d) { d.ch ??= new Channel(this.mesh, d, 'b', m => this.got(d, m).catch(e => M.log(`スマホからの依頼でエラー：${e.message}`))); }
-  save() { return db.kset('linkDevices', this.devs.map(({ id, name, key, topic, at }) => ({ id, name, key, topic, at }))); }
+  attach(d) { d.ch ??= new Channel(this.mesh, d, 'b', m => this.got(d, m).catch(e => M.log(`スマホからの依頼でエラー：${e.message}`))); d.sync ??= new Sync({ send: m => d.ch?.send(m), on: () => !!d.share && this.devs.includes(d), alive: () => Date.now() - (d.seen || 0) < 90000, onApply: this.onApply, onState: () => this.onChange() }); }
+  save() { return db.kset('linkDevices', this.devs.map(({ id, name, key, topic, at, share }) => ({ id, name, key, topic, at, share }))); }
   get up() { return this.mesh?.up || 0; }
   info() { const P = this.brains.plan, one = r => { const m = P[r]; return m && this.brains.has(r) ? { label: m.label, rank: m.rank, think: !!m.think && !m.cpu, ctx: m.cpu ? m.ctx : P.ctx || 2048, cpu: !!m.cpu } : null; }; return { chat: one('chat'), code: one('code') }; }
 
@@ -20,14 +20,15 @@ export class Host {
       q.ch.send({ op: 'ok', pub: await pubOf(me), id: q.dev?.id }, true);
     }); this.onChange(); return b64(s);
   }
-  endPair() { if (this.q) { this.q.ch?.close(); if (this.q.dev && !this.devs.includes(this.q.dev)) this.q.dev.ch.close(); } this.q = null; }
-  async remove(d) { await d.ch?.send({ op: 'gone' }, true); d.ch?.close(); this.devs = this.devs.filter(x => x !== d); await this.save(); this.onChange(); }
+  endPair() { if (this.q) { this.q.ch?.close(); if (this.q.dev && !this.devs.includes(this.q.dev)) { this.q.dev.sync?.close(); this.q.dev.ch.close(); } } this.q = null; }
+  async setShare(d, v) { d.share = v; await this.save(); d.ch?.send({ op: 'here', ep: EP, info: this.info(), sy: await d.sync.mark() }); d.sync.hello(); }
+  async remove(d) { d.sync?.close(); await d.ch?.send({ op: 'gone' }, true); d.ch?.close(); this.devs = this.devs.filter(x => x !== d); await this.save(); this.onChange(); }
 
   async got(d, m) {
-    if (this.q?.dev === d) { const q = this.q; this.q = null; d.at = Date.now(); this.devs.push(d); q.ch.close(); await this.save(); navigator.storage?.persist?.().catch(() => {}); M.log('スマホとつながった'); this.onNew?.(d); } // 新しい鍵で声が届いて、初めて登録する
+    if (this.q?.dev === d) { const q = this.q; this.q = null; d.at = Date.now(); d.share = !this.devs.length; this.devs.push(d); q.ch.close(); await this.save(); navigator.storage?.persist?.().catch(() => {}); M.log('スマホとつながった'); this.onNew?.(d); } // 新しい鍵で声が届いて、初めて登録する
     const live = Date.now() - (d.seen || 0) < 90000; d.seen = Date.now(); if (!live) this.onChange();
-    const here = () => d.ch.send({ op: 'here', ep: EP, info: this.info(), busy: !!this.serving || this.busy() });
-    if (m.op === 'hi') return here(); if (m.op === 'bye') { d.ch.close(); this.devs = this.devs.filter(x => x !== d); await this.save(); return this.onChange(); }
+    const here = async () => d.ch.send({ op: 'here', ep: EP, info: this.info(), busy: !!this.serving || this.busy(), sy: await d.sync.mark() }); if (m.op === 'sy') return d.sync.recv(m);
+    if (m.op === 'hi') return here(); if (m.op === 'bye') { d.sync.close(); d.ch.close(); this.devs = this.devs.filter(x => x !== d); await this.save(); return this.onChange(); }
     const id = d.id + String(m.id), j = this.jobs.get(id);
     if (m.op === 'stop') { if (j) { j.stop = true; j.ac.abort(); } return; }
     if (m.op === 'from') return j ? this.replay(d, j, +m.at || 0) : d.ch.send({ op: 'lost', id: m.id, ep: EP });

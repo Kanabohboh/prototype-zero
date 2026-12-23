@@ -23,11 +23,12 @@ export class Brains {
   }
   // 起動時の用意。載らなければ一段ずつ下げ、GPUで動くものが無ければ軽量エンジンへ移る。通信の失敗は「載らない」とは区別して下げない
   async start(role, onProgress) {
-    let m = this.plan[role]; const tried = [];
+    let m = this.plan[role], short = false; const tried = [];
     while (m) {
-      try { const b = await this.swap(m, role, onProgress); this.plan[role] = m; return { brain: b, tried }; }
+      try { const b = await this.swap(m, role, onProgress); this.plan[role] = m; if (short) M.ls.set('tune', { ...M.ls.get('tune', {}), smallCtx: true }); return { brain: b, tried }; }
       catch (e) {
         const msg = String(e.message || e), net = /fetch|network|load failed|http|cache\.add|quota|exceed.*storage|空き容量|保存領域|通信/i.test(msg) && !/device|out of memory|buffer/i.test(msg);
+        if (!net && !m.cpu && e.code !== 'nogpu' && !this.dev.mobile && this.plan.ctx > 2048) { this.plan.ctx = 2048; short = true; M.log(`文脈を短くしてもう一度 ${m.id}`); this.on({ s: 'down', model: m.label, why: msg }); continue; } // 下げる前に、同じモデルを軽い使い方で試す
         tried.push({ m, msg }); if (net) throw Object.assign(e, { net: !/空き容量|保存領域|quota/i.test(msg), tried });
         if (m.cpu) { const lv = M.cpuNote(m.id); if (tried.filter(t => t.m.cpu).length > 4) break; m = m.id === this.cat.cpu[role][0]?.id ? m : this.cat.cpu[role][0]; M.log(`軽くしてやり直し 段階${lv.lv}`); }
         else {
