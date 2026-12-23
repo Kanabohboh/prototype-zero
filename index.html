@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co https://raw.githubusercontent.com https://ja.wikipedia.org; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ゼロ</title>
+<meta name="description" content="スマホの中だけで動くAI、プロトタイプ・ゼロ">
+<meta name="theme-color" content="#02040c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ゼロ">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body class="booting">
+<div id="code" aria-hidden="true"></div>
+<div id="popup" role="dialog" aria-label="START PROTOTYPE ZERO?"><p>START PROTOTYPE ZERO?</p><button id="yes">y</button><button id="no">n</button></div>
+<div id="avatarWrap" aria-hidden="true"><canvas id="avatar" width="960" height="960"></canvas></div>
+<div id="zeroText" aria-hidden="true">ZERO</div>
+<div id="app" inert>
+  <header>
+    <button class="ic" id="bMenu" aria-label="チャット一覧"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h11M4 17h16"/></svg></button>
+    <button class="ic" id="bNew" aria-label="新しいチャット"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  </header>
+  <main id="scroll"><div id="empty"></div><div id="log" aria-live="polite"></div></main>
+  <footer>
+    <div id="state"></div>
+    <div id="attached"></div>
+    <div id="composer">
+      <button class="ic" id="bAttach" aria-label="ファイルを添付"><svg viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 01-7-7l8.5-8.5a3.4 3.4 0 014.800 4.800L9.700 17.400a1.700 1.700 0 01-2.400-2.400l7.700-7.700"/></svg></button>
+      <textarea id="input" rows="1" placeholder="メッセージを入力" enterkeyhint="enter" aria-label="メッセージ"></textarea>
+      <button class="ic" id="bMic" hidden aria-label="音声入力"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 013 3v5a3 3 0 01-6 0V6a3 3 0 013-3zM6 11a6 6 0 0012 0M12 17v4"/></svg></button>
+      <button class="ic send" id="bSend" aria-label="送信"><svg viewBox="0 0 24 24" class="a"><path d="M12 19V5M6 11l6-6 6 6"/></svg><svg viewBox="0 0 24 24" class="b"><rect x="7" y="7" width="10" height="10" rx="1.500"/></svg></button>
+    </div>
+  </footer>
+</div>
+<div id="shade"></div>
+<aside id="drawer" aria-label="チャット一覧" inert></aside>
+<section id="sheet" role="dialog" aria-modal="true" inert><div class="bar"><button class="ic" id="sBack" aria-label="戻る"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><h2 id="sTitle"></h2><button class="ic" id="sClose" aria-label="閉じる"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div><div id="sBody"></div></section>
+<div id="toast" role="status"></div>
+<input type="file" id="fAttach" multiple hidden><input type="file" id="fAny" hidden>
+<noscript>JavaScriptを有効にしてください。</noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

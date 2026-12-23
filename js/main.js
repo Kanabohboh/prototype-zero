@@ -1,0 +1,194 @@
+import * as db from './db.js'; import * as lib from './library.js'; import * as cas from './cassette.js'; import * as st from './stores.js'; import * as F from './files.js'; import * as M from './models.js';
+import { render, blocks } from './md.js'; import { Brains } from './brains.js'; import { Agent } from './agent.js'; import { startAvatar } from './avatar.js'; import { runBoot } from './boot.js'; import { ics } from './tools.js';
+import { uid, esc, clip, norm, estTokens } from './text.js'; import { $, el, toast, confirmBox, svg } from './dom.js'; import { openSettings, S, openSheet, closeSheet, pushSheet } from './settings.js';
+
+export const app = { chat: null, msgs: [], files: new Map(), pending: [], settings: { wikiAuto: true, tts: true, voice: false }, dev: {}, cat: null, plan: {}, run: null };
+const log = $('#log'), empty = $('#empty'), scroll = $('#scroll'), input = $('#input'), wrap = $('#avatarWrap');
+const avatar = startAvatar($('#avatar'));
+export const brains = app.brains = new Brains({ onState: s => { app.bs = s; paintState(); } });
+export const agent = app.agent = new Agent({ brains, settings: app.settings, onEvent: e => { if (e.type === 'timer') armTimers(); if (e.type === 'over' && e.stats.n > 1) import('./over.js').then(o => o.record(e.stats)); } });
+
+/* ---------- 状態の行：今どのモデルで答えているか・何を差しているか ---------- */
+export async function paintState() {
+  const s = app.bs || { s: 'none' }, role = { chat: '会話用', code: 'コード用', math: '計算用', over: 'オーバーモデル' }[s.role] || '';
+  const label = s.s === 'load' ? `${s.model} を読み込み中 ${Math.round((s.p || 0) * 100)}%` : s.s === 'over' ? `オーバーモデル ${s.model}` : s.s === 'unload' ? 'モデルを入れ替え中' : s.s === 'down' ? '一段軽いモデルに切り替え中' : s.model ? `${s.role === 'over' ? 'オーバーモデル' : role} ${s.model}` : 'モデル未読み込み';
+  const cs = (await cas.list()).filter(c => c.on).map(c => c.name);
+  $('#state').innerHTML = `<button data-go="model"><span class="dot ${s.s === 'ready' ? (s.role === 'code' ? 'code' : 'ok') : s.s === 'none' ? '' : 'go'}"></span><span>${esc(label)}</span></button><button class="csn" data-go="cassette"><span>${esc(cs.length ? 'カセット：' + cs.join('、') : 'カセットなし')}</span></button>`;
+}
+$('#state').onclick = e => { const b = e.target.closest('[data-go]'); if (b) openSettings(b.dataset.go); };
+
+/* ---------- 会話の表示 ---------- */
+const near = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 90;
+const toEnd = () => { scroll.scrollTop = scroll.scrollHeight; };
+function fileCard(f) { const html = /\.html?$/i.test(f.name); return `<div class="fcard" data-f="${f.id}"><span class="nm">${esc(f.name)}</span><span class="sz">${f.size < 1024 ? f.size + '文字' : (f.size / 1024).toFixed(1) + 'K文字'}</span><div class="row">${html ? '<button class="btn go" data-act="fpreview">プレビュー</button>' : ''}<button class="btn${html ? '' : ' go'}" data-act="fsave">保存</button><button class="btn" data-act="fshare">共有</button><button class="btn" data-act="fcopy">全文コピー</button></div></div>`; }
+function paint(m, node) {
+  const d = node || el(`<article class="msg ${m.role === 'user' ? 'user' : 'ai'}" data-id="${m.id}"></article>`); d.classList.toggle('live', !!m.live);
+  if (m.role === 'user') { d.innerHTML = `${m.files?.length ? `<div class="fl">${m.files.map(id => esc(app.files.get(id)?.name || 'ファイル')).join('、')}</div>` : ''}<div class="body"></div><div class="tools"><button data-act="edit" aria-label="編集して送り直す">${svg('edit')}</button><button data-act="mcopy" aria-label="コピー">${svg('copy')}</button></div>`; d.querySelector('.body').textContent = m.text; return d; }
+  let h = '';
+  if (m.card) h += `<div class="card"><b>${esc(m.card.tool)}</b>${esc(m.card.detail || '')}</div>`;
+  if (m.status) h += `<div class="status">${esc(m.status)}…</div>`;
+  h += `<div class="body">${m.text ? render(m.text) : m.live ? '' : ''}</div>`;
+  if (m.card?.timer) h += `<div class="row"><button class="btn" data-act="ics">カレンダーに入れる</button></div>`;
+  for (const id of m.files || []) { const f = app.files.get(id); if (f) h += fileCard(f); }
+  if (m.diff) h += `<div class="chip"><span>+${m.diff.plus} 行 / −${m.diff.minus} 行</span><button data-act="diff">差分を見る</button></div>`;
+  for (const [i, c] of (m.chips || []).entries()) h += c.done ? `<div class="chip"><span>${esc(c.done)}</span></div>` : c.type === 'saved' ? `<div class="chip"><span>${esc(c.label)}：${esc(clip(c.text, 40))}</span><button data-act="undo" data-i="${i}">取り消す</button></div>` : `<div class="chip"><span>${esc(c.label)}</span><button data-act="keep" data-i="${i}">保存する</button><button data-act="skip" data-i="${i}">しない</button></div>`;
+  for (const s of m.sources || []) h += `<div class="src">出典：<a href="${esc(s.url)}" data-ext target="_blank" rel="noopener noreferrer">${esc(s.title)}</a> ${esc(s.note)}</div>`;
+  if (m.refs?.length) h += `<div class="src">参照：${m.refs.map((r, i) => `<button data-act="ref" data-i="${i}">${esc(clip((r.h || r.name).split(' › ').pop(), 34))}</button>`).join('、')}</div>`;
+  if (m.blocked?.length) h += `<div class="note warn">カセットの指示のうち${m.blocked.length}行は、安全のため無効にしています。</div>`;
+  for (const n of m.notes || []) h += `<div class="note">${esc(n)}</div>`;
+  if (m.cut) h += `<div class="chip"><span>長さの上限で切れています</span><button data-act="more">続きを書いてもらう</button></div>`;
+  if (!m.live && !m.status) h += `<div class="tools"><button data-act="mcopy" aria-label="コピー">${svg('copy')}</button><button data-act="again" aria-label="再生成">${svg('re')}</button>${app.settings.tts && voiceFor() ? `<button data-act="say" aria-label="読み上げ">${svg('say')}</button>` : ''}<span>${esc([m.model, m.stats?.tps ? m.stats.tps.toFixed(m.stats.tps < 10 ? 2 : 0) + ' tok/s' : ''].filter(Boolean).join('・'))}</span></div>`;
+  d.innerHTML = h; return d;
+}
+const ASKS = [['1980円の3割引きはいくら？', '次の金曜までに決めたいことを整理したい', 'ブラックホールとは？', '「バグとり丸」という名前のタスク管理アプリを作って'], ['30坪は何平米？', '今日あったこと、ちょっと聞いて', '元日まであと何日？', 'Pythonで二分探索を書いて'], ['10分後に洗濯物って教えて', '好きな食べ物はラーメン。覚えておいて', 'オーロラについて教えて', '緑の家計簿アプリを作って']];
+export function layout() {
+  const has = app.msgs.length > 0; empty.hidden = has; if (!document.body.classList.contains('booting') && app.up) { wrap.classList.toggle('empty', !has); wrap.classList.toggle('top', has); avatar.size(has ? 240 : 720); avatar.fps(app.run ? 20 : has ? 30 : 0); }
+  if (!has) paintEmpty();
+}
+function paintEmpty() {
+  const need = app.needSetup; empty.innerHTML = need ? '' : `<h1>${app.greet || 'ご用件をどうぞ。'}</h1>`;
+  if (!need && !app.dev.gpu) empty.append(el('<p class="note" style="margin:-8px 0 16px">このブラウザではWebGPUを使えないため、会話のモデルは動きません。計算・記憶・カセット・ファイルは使えます。iPhoneはiOS 26以降のSafariで開いてください。</p>'));
+  if (need) empty.append(setupCard()); else for (const a of ASKS[app.askSet ??= Math.floor(Math.random() * ASKS.length)]) { const b = el(`<button class="ask"></button>`); b.textContent = a; b.onclick = () => send(a); empty.append(b); }
+}
+function repaint() { log.replaceChildren(...app.msgs.map(m => m.el = paint(m))); layout(); }
+const strip = m => { const { el: _, live, status, ...r } = m; return r; };
+const saveMsg = m => db.put('msgs', strip(m));
+
+/* ---------- 送信・停止・再生成・編集 ---------- */
+export async function send(text, { again = false } = {}) {
+  text = (text ?? input.value).trim(); if (app.run || (!text && !app.pending.length)) return;
+  if (!text) text = 'このファイルの内容を教えて';
+  app.run = new AbortController(); // 保存を待つ間の二重送信を防ぐ
+  input.value = ''; grow();
+  if (!app.chat) { app.chat = { id: uid(), title: '', at: Date.now() }; }
+  let files = app.pending; app.pending = []; paintAttached();
+  if (estTokens(text) > 1100) { // 長い貼り付けはファイルとして分割して扱う
+    const m = text.match(/^(.{1,120}?)[\n。]/s), ask = m ? m[1] : '内容を教えて'; const f = await F.save(app.chat.id, '貼り付けた文章.txt', text); app.files.set(f.id, f); files = [...files, f]; text = clip(ask, 200); toast('長いので、ファイルとして読みます'); }
+  for (const f of files) { f.chat = app.chat.id; await db.put('files', f); await F.index(f); }
+  const u = { id: uid(), chat: app.chat.id, role: 'user', text, t: Date.now(), files: files.map(f => f.id) };
+  if (!app.chat.title) app.chat.title = titleOf(text); app.chat.at = Date.now(); await db.put('chats', app.chat); localStorage.setItem('zero.last', app.chat.id);
+  app.msgs.push(u); log.append(u.el = paint(u)); layout(); await saveMsg(u); await reply(u, files, again);
+}
+async function reply(u, files = [], again = false) {
+  const i = app.msgs.indexOf(u), hist = app.msgs.slice(0, i).filter(m => m.text), ac = app.run || new AbortController(); app.run = ac; document.body.classList.add('busy'); $('#bSend').setAttribute('aria-label', '停止'); layout(); toEnd();
+  const chatId = u.chat; let cur = null, raf = 0;
+  const on = m => { cur = m; if (app.chat?.id !== chatId) return; if (!m.el) { app.msgs.push(m); log.append(m.el = paint(m)); toEnd(); return; } if (raf) return; raf = requestAnimationFrame(() => { raf = 0; const n = near(); paint(m, m.el); if (n) toEnd(); }); };
+  const wait = { id: 'w', role: 'assistant', text: '', live: true }; const w = paint(wait); log.append(w); toEnd();
+  try {
+    const m = await agent.respond({ chat: chatId, history: hist, text: u.text, files, chatFiles: [...app.files.values()].filter(f => f.chat === chatId), signal: ac.signal, again, on: x => { w.remove(); for (const id of x.files || []) if (!app.files.has(id)) needFiles(id, x); on(x); } });
+    cur = m;
+  } catch (e) { console.error(e); if (!cur) { cur = { id: uid(), chat: chatId, role: 'assistant', t: Date.now(), text: '' }; on(cur); } cur.live = false; cur.text ||= 'うまく処理できませんでした。'; cur.notes = [...(cur.notes || []), String(e.message || e)]; }
+  w.remove(); if (raf) cancelAnimationFrame(raf); delete cur.live; delete cur.status; for (const id of cur.files || []) if (!app.files.has(id)) app.files.set(id, await db.get('files', id));
+  await saveMsg(cur); app.run = null; document.body.classList.remove('busy'); $('#bSend').setAttribute('aria-label', '送信'); if (cur.el) paint(cur, cur.el); layout(); paintState(); if (app.settings.autoSay) say(cur.text);
+}
+async function needFiles(id, m) { const f = await db.get('files', id); if (f) { app.files.set(id, f); if (m.el) paint(m, m.el); } }
+async function dropFrom(i) { for (const m of app.msgs.splice(i)) await db.del('msgs', m.id); }
+async function regenerate(m) { if (app.run) return; const i = app.msgs.indexOf(m); let k = i - 1; while (k >= 0 && app.msgs[k].role !== 'user') k--; if (k < 0) return; const u = app.msgs[k]; await dropFrom(k + 1); repaint(); await reply(u, (u.files || []).map(id => app.files.get(id)).filter(Boolean), true); }
+const titleOf = t => clip(t.replace(/^(ねえ|えっと|あの|ゼロ)[、,\s]*/, '').replace(/[\n\r]+/g, ' ').replace(/(を|について)?(教えて|作って|書いて|お願い|調べて)?(ください|ほしい|くれる?)?[。？?！!]*$/, '').trim() || t, 22);
+
+log.onclick = async e => {
+  const a = e.target.closest('a[data-ext]'); if (a) { e.preventDefault(); return openLink(a.href); }
+  const b = e.target.closest('[data-act]'); if (!b) return; const m = app.msgs.find(x => x.id === b.closest('.msg')?.dataset.id), act = b.dataset.act; if (!m) return;
+  const fig = b.closest('figure.code'), blk = fig && blocks(m.text)[+fig.dataset.n], fc = b.closest('.fcard'), f = fc && app.files.get(fc.dataset.f), c = b.dataset.i !== undefined && m.chips?.[+b.dataset.i];
+  if (act === 'copy') copy(blk.code); else if (act === 'mcopy') copy(m.text); else if (act === 'preview') preview(blk.code, 'プレビュー');
+  else if (act === 'save') { const ext = { javascript: 'js', js: 'js', python: 'py', py: 'py', html: 'html', css: 'css', typescript: 'ts', ts: 'ts', bash: 'sh', sql: 'sql', json: 'json', go: 'go', rust: 'rs', java: 'java', php: 'php', ruby: 'rb', c: 'c', cpp: 'cpp', markdown: 'md', md: 'md', csv: 'csv' }[blk.lang.toLowerCase()] || 'txt'; const nf = await F.save(app.chat.id, `zero-code.${ext}`, blk.code, { made: true }); app.files.set(nf.id, nf); m.files = [...(m.files || []), nf.id]; await saveMsg(m); paint(m, m.el); toast('ファイルにしました'); }
+  else if (act === 'fpreview') preview(f.text, f.name); else if (act === 'fsave') { F.download(f.name, f.text); toast('保存できない時は「共有」か「全文コピー」を使ってください'); } else if (act === 'fshare') { if (!await F.share(f.name, f.text)) { await copy(f.text); toast('共有シートを使えないので、全文をコピーしました'); } } else if (act === 'fcopy') copy(f.text);
+  else if (act === 'ics') F.download('reminder.ics', ics(m.card.timer));
+  else if (act === 'diff') { const x = b.closest('.msg').querySelector('.diff'); if (x) return x.remove(); const [o, n] = await db.getMany('files', [m.diff.from, m.diff.to]); if (!o || !n) return toast('元のファイルが残っていません'); const d = F.diff(o.text, n.text); b.parentNode.after(el(`<div class="diff">${d.rows.map(r => r.o === '…' ? '<div class="g">…</div>' : `<div class="${r.o === '+' ? 'p' : r.o === '-' ? 'm' : ''}">${r.o} ${esc(r.l) || ' '}</div>`).join('')}</div>`)); }
+  else if (act === 'undo') { await st.remove(c.id); if (c.old) await st.add(c.old, { src: 'user' }); c.done = '取り消しました'; await saveMsg(m); paint(m, m.el); }
+  else if (act === 'keep') { const r = await st.add(c.text, { kind: c.kind, title: c.title || '', src: c.src || 'user', ref: c.ref, wrong: c.wrong }); c.done = `スタディに保存しました${r.replaced ? '（前の内容を更新）' : ''}`; await saveMsg(m); paint(m, m.el); } else if (act === 'skip') { c.done = '保存しませんでした'; await saveMsg(m); paint(m, m.el); }
+  else if (act === 'again') regenerate(m); else if (act === 'say') say(m.text); else if (act === 'more') send('続きを書いて');
+  else if (act === 'ref') { const r = m.refs[+b.dataset.i], [k] = await lib.chunks(r.lib, [r.n]).catch(() => []); if (!k) return toast('このカセットは今は外れています'); openSheet(k.h.split(' › ').pop(), bd => { bd.innerHTML = `<p>${esc(r.name)}</p><div class="body">${render(k.text)}</div>`; bd.onclick = z => { const q = z.target.closest('[data-act="copy"]'); if (q) copy(blocks(k.text)[+q.closest('figure').dataset.n].code); }; }); }
+  else if (act === 'edit') { if (app.run) return; const i = app.msgs.indexOf(m), t = el(`<div style="width:100%"><textarea class="field" rows="3"></textarea><div class="row" style="justify-content:flex-end"><button class="btn" data-x="0">やめる</button><button class="btn go" data-x="1">送り直す</button></div></div>`); t.querySelector('textarea').value = m.text; m.el.replaceChildren(t); t.querySelector('textarea').focus(); t.onclick = async z => { const v = z.target.dataset.x; if (v === '0') paint(m, m.el); if (v === '1') { const nt = t.querySelector('textarea').value.trim(); if (!nt) return; const fs = (m.files || []).map(id => app.files.get(id)).filter(Boolean); await dropFrom(i); repaint(); app.pending = fs; send(nt); } }; }
+};
+export async function copy(t) { try { await navigator.clipboard.writeText(t); } catch { const x = document.createElement('textarea'); x.value = t; x.style.cssText = 'position:fixed;opacity:0'; document.body.append(x); x.select(); document.execCommand('copy'); x.remove(); } toast('コピーしました'); }
+async function openLink(u) { const h = new URL(u); if (h.hostname.endsWith('.wikipedia.org') || await confirmBox(`外部のページを開きます。\n\n${clip(u, 300)}`, '開く')) window.open(u, '_blank', 'noopener,noreferrer'); }
+export function preview(html, name) { openSheet(name, b => { const f = document.createElement('iframe'); f.setAttribute('sandbox', 'allow-scripts allow-forms'); f.title = name; f.src = 'preview.html'; const h = e => { if (e.source !== f.contentWindow) return; if (e.data?.ready) { removeEventListener('message', h); f.contentWindow.postMessage({ html }, '*'); } }; addEventListener('message', h); b.append(f); }); }
+
+/* ---------- 読み上げ・音声入力（端末の機能だけ） ---------- */
+let voices = []; const loadV = () => { voices = 'speechSynthesis' in window ? speechSynthesis.getVoices().filter(v => v.localService && /^ja/i.test(v.lang)) : []; }; loadV(); if ('speechSynthesis' in window) speechSynthesis.addEventListener?.('voiceschanged', loadV);
+const voiceFor = () => voices[0];
+function say(t) { if (!voiceFor()) return toast('端末内の日本語音声が見つかりません'); if (speechSynthesis.speaking) return speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(clip(t.replace(/```[\s\S]*?```/g, 'コードは省略します。').replace(/[#*`>|_-]/g, ' '), 1200)); u.voice = voiceFor(); u.lang = 'ja-JP'; speechSynthesis.speak(u); }
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition; let rec;
+export const voiceOk = !!SR; export const paintMic = () => { $('#bMic').hidden = !(SR && app.settings.voice); };
+$('#bMic').onclick = () => { if (rec) return rec.stop(); rec = new SR(); rec.lang = 'ja-JP'; rec.interimResults = true; const pre = input.value; rec.onresult = e => { input.value = pre + [...e.results].map(r => r[0].transcript).join(''); grow(); }; rec.onend = () => { rec = null; $('#bMic').style.color = ''; }; rec.onerror = e => toast('音声入力を使えませんでした（' + e.error + '）'); rec.start(); $('#bMic').style.color = 'var(--blue)'; };
+
+/* ---------- 入力欄と添付 ---------- */
+function grow() { input.style.height = 'auto'; input.style.height = Math.min(150, input.scrollHeight) + 'px'; $('#bSend').disabled = !app.run && !input.value.trim() && !app.pending.length; }
+input.oninput = grow; input.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing && (matchMedia('(pointer:fine)').matches ? !e.shiftKey : e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } };
+new MutationObserver(grow).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+$('#bSend').onclick = () => app.run ? app.run.abort() : send();
+$('#bAttach').onclick = () => $('#fAttach').click();
+$('#fAttach').onchange = async e => { for (const f of [...e.target.files].slice(0, 8)) await attach(f); e.target.value = ''; };
+export async function attach(file) { const r = await F.read(file); if (r.error) { const m = { id: uid(), chat: app.chat?.id || 'x', role: 'assistant', text: r.error, t: Date.now() }; if (!app.chat) { app.chat = { id: uid(), title: clip(file.name, 22), at: Date.now() }; m.chat = app.chat.id; await db.put('chats', app.chat); } app.msgs.push(m); log.append(m.el = paint(m)); await saveMsg(m); layout(); toEnd(); return; } const f = await F.save(app.chat?.id || '', r.name, r.text, { enc: r.enc }); app.files.set(f.id, f); app.pending.push(f); if (r.enc !== 'UTF-8') toast(`${r.enc}の文字コードとして読みました`); paintAttached(); }
+function paintAttached() { $('#attached').replaceChildren(...app.pending.map(f => { const d = el(`<div class="att"><span>${esc(clip(f.name, 24))}</span><button aria-label="外す">×</button></div>`); d.lastChild.onclick = () => { app.pending = app.pending.filter(x => x !== f); F.remove(f.id); app.files.delete(f.id); paintAttached(); }; return d; })); grow(); }
+document.addEventListener('dragover', e => e.preventDefault()); document.addEventListener('drop', async e => { e.preventDefault(); for (const f of e.dataTransfer?.files || []) await attach(f); });
+const vv = window.visualViewport; if (vv) { const f = () => { const kb = innerHeight - vv.height > 120; document.body.classList.toggle('kb', kb); document.documentElement.style.setProperty('--h', kb ? vv.height + 'px' : '100dvh'); if (kb) { scrollTo(0, 0); $('#app').style.top = vv.offsetTop + 'px'; if (near()) toEnd(); } else $('#app').style.top = '0'; }; vv.addEventListener('resize', f); vv.addEventListener('scroll', f); }
+
+/* ---------- チャットの一覧 ---------- */
+const drawer = $('#drawer');
+export function closeDrawer() { drawer.classList.remove('on'); drawer.inert = true; $('#shade').classList.remove('on'); }
+$('#shade').onclick = closeDrawer; $('#bNew').onclick = () => { if (app.run) app.run.abort(); newChat(); };
+export function newChat() { app.chat = null; app.msgs = []; app.pending = []; app.files.clear(); app.askSet = undefined; localStorage.removeItem('zero.last'); paintAttached(); repaint(); }
+export async function openChat(id) { if (app.run) app.run.abort(); const c = await db.get('chats', id); if (!c) return newChat(); app.chat = c; app.files = new Map((await db.all('files')).filter(f => f.chat === id).map(f => [f.id, f])); app.msgs = await db.byChat(id); localStorage.setItem('zero.last', id); repaint(); toEnd(); }
+$('#bMenu').onclick = async () => {
+  drawer.innerHTML = `<input class="field" type="search" placeholder="チャットを検索" aria-label="チャットを検索"><div class="list"></div><button class="li" data-x="settings"><span class="g">設定</span></button>`;
+  const list = drawer.querySelector('.list'), q = drawer.querySelector('input'); const draw = async () => {
+    const cs = (await db.all('chats')).sort((a, b) => b.at - a.at), s = norm(q.value.trim()); let hit = cs.map(c => ({ c }));
+    if (s) { const by = new Map(); for (const m of await db.all('msgs')) { const p = norm(m.text).indexOf(s); if (p >= 0 && !by.has(m.chat)) by.set(m.chat, clip(m.text.slice(Math.max(0, p - 12)), 40)); } hit = cs.filter(c => norm(c.title).includes(s) || by.has(c.id)).map(c => ({ c, sub: by.get(c.id) })); }
+    list.replaceChildren(...(hit.length ? hit.map(({ c, sub }) => { const d = el(`<div class="ch ${c.id === app.chat?.id ? 'on' : ''}"><button class="t"><span></span>${sub ? '<small></small>' : ''}</button><button class="ic" data-a="exp" aria-label="書き出す">${svg('share')}</button><button class="ic" data-a="del" aria-label="削除">${svg('del')}</button></div>`); d.querySelector('span').textContent = c.title; if (sub) d.querySelector('small').textContent = sub; d.onclick = async e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'del') { if (await confirmBox(`「${c.title}」を削除しますか？\n覚えたこと（蓄え）は残ります。`, '削除', true)) { await deleteChat(c.id); draw(); } } else if (a === 'exp') exportChat(c); else { closeDrawer(); openChat(c.id); } }; return d; }) : [el(`<p class="dim" style="padding:12px;font-size:14px">${s ? '見つかりませんでした。' : 'まだチャットはありません。'}</p>`)]));
+  }; let dt; q.oninput = () => { clearTimeout(dt); dt = setTimeout(draw, 150); }; await draw(); drawer.querySelector('[data-x]').onclick = () => { closeDrawer(); openSettings(); };
+  drawer.inert = false; drawer.classList.add('on'); $('#shade').classList.add('on');
+};
+export async function deleteChat(id) { for (const m of await db.byChat(id)) await db.del('msgs', m.id); for (const f of await db.all('files')) if (f.chat === id) await F.remove(f.id); await db.del('chats', id); if (app.chat?.id === id) newChat(); }
+async function exportChat(c) { const ms = await db.byChat(c.id), fs = (await db.all('files')).filter(f => f.chat === c.id); const j = JSON.stringify({ app: 'prototype-zero', type: 'chat', v: 1, chat: c, msgs: ms, files: fs }, null, 1); F.download(`${clip(c.title, 20).replace(/[\\/:*?"<>|…]/g, '')}.zero-chat.json`, j); toast('チャットを書き出しました'); }
+export async function importChat(j) { const id = uid(), map = new Map(); for (const f of j.files || []) { const n = 'f' + uid(); map.set(f.id, n); const r = { ...f, id: n, chat: id, from: undefined }; await db.put('files', r); await F.index(r); } await db.put('chats', { ...j.chat, id, at: Date.now() }); for (const m of j.msgs) await db.put('msgs', { ...m, id: uid(), chat: id, files: m.files?.map(x => map.get(x)).filter(Boolean), diff: undefined }); return id; }
+
+/* ---------- タイマー ---------- */
+let ac, tick; const unlock = () => { ac ??= new (window.AudioContext || window.webkitAudioContext)(); ac.resume?.(); }; addEventListener('pointerdown', unlock, { once: true });
+async function armTimers() { clearInterval(tick); if (!(await db.all('timers')).length) return; tick = setInterval(async () => { const now = Date.now(), ts = await db.all('timers'); if (!ts.length) return clearInterval(tick); for (const t of ts) if (t.at <= now) { await db.del('timers', t.id); ring(t, now - t.at > 60000); } }, 1000); }
+function ring(t, late) { if (!late && ac) for (let i = 0; i < 6; i++) { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = i % 2 ? 880 : 1175; o.connect(g).connect(ac.destination); const s = ac.currentTime + i * .28; g.gain.setValueAtTime(.0001, s); g.gain.exponentialRampToValueAtTime(.25, s + .02); g.gain.exponentialRampToValueAtTime(.0001, s + .24); o.start(s); o.stop(s + .26); } navigator.vibrate?.([200, 100, 200]); confirmBox((late ? `閉じている間に時間が過ぎていました（${new Date(t.at).toLocaleString('ja-JP')}）\n\n` : '') + t.label, 'OK', false, '閉じる'); }
+
+/* ---------- 頭脳の用意 ---------- */
+export async function replan() { app.plan = M.plan(app.cat, app.dev, app.settings.models || {}); brains.configure(app.plan, app.cat, app.dev); app.needSetup = app.dev.gpu && !brains.has('chat') && !app.skip && !app.settings.over; }
+function setupCard() {
+  const p = app.plan, d = el('<div class="setup"></div>'), m = p.chat; if (!m) { d.innerHTML = '<p>この端末のWebGPUで動くモデルが見つかりませんでした。計算・記憶・カセット・ファイルの機能は使えます。</p><button class="btn">このまま使う</button>'; d.lastChild.onclick = () => { app.skip = true; replan(); layout(); }; return d; }
+  d.innerHTML = `<h1 style="text-align:center">頭脳を用意します</h1><p>この端末で動くものの中から、一番強いモデルを選びました。最初に一度だけダウンロードして、あとは端末の中だけで動きます。Wi-Fiで行ってください。</p>${/iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone ? '<p>ホーム画面に追加して使うなら、先に追加して、そのアイコンから開き直してください。Safariとは保存場所が別なので、もう一度ダウンロードすることになります。</p>' : ''}
+  <div class="li"><span class="g">${esc(m.label)}<small>会話用・約${m.gb}GB</small></span></div>${p.code ? `<button class="li" data-c><span class="g">${esc(p.code.label)}<small>コード用・約${p.code.gb}GB（コードの話の時だけ切り替わります）</small></span><span class="sw on"></span></button>` : ''}<div class="row"><button class="btn go" data-go>ダウンロードして始める</button><button class="btn" data-m>別のモデル</button><button class="btn" data-s>モデルなしで使う</button></div>`;
+  const c = d.querySelector('[data-c]'); if (c) c.onclick = () => c.querySelector('.sw').classList.toggle('on');
+  d.querySelector('[data-m]').onclick = () => openSettings('model'); d.querySelector('[data-s]').onclick = () => { app.skip = true; replan(); layout(); };
+  d.querySelector('[data-go]').onclick = () => fetchBrains(c?.querySelector('.sw.on') ? ['code'] : [], d); return d;
+}
+export async function fetchBrains(want, box) {
+  box.innerHTML = `<h1 style="text-align:center">ダウンロード中</h1><div class="prog"><i></i></div><p data-t></p><p>このまま画面を開いておいてください。途中で切れても、終わった分から再開します。</p>`; const bar = box.querySelector('i'), t = box.querySelector('[data-t]'); let lock; try { await navigator.storage?.persist?.(); lock = await navigator.wakeLock?.request('screen'); } catch {}
+  const jobs = want.filter(r => r !== 'chat' && app.plan[r] && !M.downloaded().includes(app.plan[r].id)).concat('chat');
+  try {
+    const est = await navigator.storage?.estimate?.(), need = jobs.reduce((s, r) => s + app.plan[r].gb, 0) * 1.1e9; if (est?.quota && est.quota - est.usage < need) throw new Error(`空き容量が足りません（約${(need / 1e9).toFixed(1)}GB必要です）`);
+    // メモリには1つずつ：コード用を落として外してから、会話用を載せる
+    for (const [i, r] of jobs.entries()) { try { await brains.start(r, (p, x) => { bar.style.width = (p * 100).toFixed(1) + '%'; const mb = x?.match(/(\d+)MB/)?.[1]; t.textContent = `${app.plan[r].label}（${i + 1}/${jobs.length}） ${Math.round(p * 100)}%${mb ? `・${mb}MB` : ''}`; }); } catch (e) { if (r !== 'chat' && !e.net) { app.plan[r] = null; continue; } throw e; } }
+    await replan(); app.greet = 'ゼロです。ご用件をどうぞ。'; layout();
+  } catch (e) { box.innerHTML = `<h1 style="text-align:center">用意できませんでした</h1><p></p><div class="row"><button class="btn go" data-r>もう一度</button><button class="btn" data-m>別のモデル</button><button class="btn" data-s>モデルなしで使う</button></div>`; box.querySelector('p').textContent = /quota/i.test(e.message) ? '端末の空き容量が足りません。写真や使っていないアプリを整理してから、もう一度試してください。' : (e.net ? '通信が途切れたか、配布元につながりませんでした。' : '') + e.message; box.querySelector('[data-r]').onclick = () => fetchBrains(want, box); box.querySelector('[data-m]').onclick = () => openSettings('model'); box.querySelector('[data-s]').onclick = () => { app.skip = true; replan(); layout(); }; }
+  finally { lock?.release?.(); }
+}
+async function wake() { // 2回目以降：端末にあるモデルを載せる（オフラインで動く）
+  if (app.settings.over) { try { const { startOver } = await import('./over.js'); if (await startOver(app)) return; } catch (e) { toast('オーバーモデルを始められませんでした：' + clip(e.message, 60)); } }
+  if (!brains.has('chat')) return; try { const r = await brains.start('chat'); if (r.tried.length) toast(`一段軽い ${app.plan.chat.label} にしました`); } catch (e) { app.bs = { s: 'none' }; paintState(); toast('モデルを読み込めませんでした。設定から選び直せます'); console.warn(e); }
+}
+
+/* ---------- 起動 ---------- */
+async function init() {
+  const crash = M.guard.check(); app.crash = crash; if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  Object.assign(app.settings, await db.kget('settings', {})); const lost = await cas.recover().catch(() => null);
+  app.dev = await M.probe(); app.cat = await M.catalog(app.dev.f16 !== false); if (app.settings.over && crash?.action) app.settings.over = false;
+  await replan(); app.fetch = await db.kget('fetch'); if (app.fetch) await db.kset('fetch', null); if (app.fetch && app.dev.gpu) app.needSetup = true; const facts = (await st.all()).length, cs = (await cas.list()).filter(c => c.on).length; app.lost = lost;
+  return { gpu: app.dev.gpu, model: app.dev.gpu ? app.plan.chat?.id : null, ctx: app.plan.ctx, facts, cassettes: cs };
+}
+const ready = init(); ready.catch(e => console.error(e));
+const baseReady = ready.then(() => cas.ensureBase()).catch(e => { console.warn(e); app.baseErr = e.message; });
+await runBoot(ready); await ready.catch(() => {});
+app.up = true; paintState(); paintMic(); grow(); layout(); await new Promise(r => setTimeout(r, 850)); $('#app').classList.add('on'); $('#app').inert = false; setTimeout(() => wrap.classList.add('quick'), 1200);
+if (app.crash) toast(app.crash.action === 'ctx' ? '前回、回答中に落ちたようなので、文脈を短くしました' : `前回メモリ不足で落ちたようなので、${app.plan.chat ? app.plan.chat.label + ' に下げました' : 'モデルを外しました'}`);
+if (app.lost) toast('前回のカセット読み込みが途中で止まっていたので、片付けました。もう一度差してください');
+await baseReady; if (app.baseErr) toast('底上げ用カセットを読み込めませんでした。通信できる所で開き直してください');
+armTimers(); if (app.fetch && app.dev.gpu) { const d = el('<div class="setup"></div>'); if (!app.msgs.length) { empty.replaceChildren(d); fetchBrains(app.fetch, d); } } else if (!app.needSetup) wake();
+window.__zero = { app, brains, agent, st, cas, lib, db, F, M, send, attach, openChat, newChat, importChat, preview };

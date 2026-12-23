@@ -1,0 +1,10 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script>
+// 生成したHTMLの置き場。sandbox属性で別オリジン扱いになり、通信も禁止なので、ゼロの記憶や蓄えには触れない。
+(function(){var S=function(){var m=new Map();return{getItem:function(k){k=String(k);return m.has(k)?m.get(k):null},setItem:function(k,v){m.set(String(k),String(v))},removeItem:function(k){m.delete(String(k))},clear:function(){m.clear()},key:function(i){return Array.from(m.keys())[i]||null},get length(){return m.size}}};
+['localStorage','sessionStorage'].forEach(function(n){var s=S();try{Object.defineProperty(window,n,{get:function(){return s},configurable:true})}catch(e){}});
+addEventListener('message',function f(e){if(e.source!==parent||!e.data||typeof e.data.html!=='string')return;removeEventListener('message',f);
+var h=e.data.html,csp=document.querySelector('meta[http-equiv]').outerHTML;h=/<head[^>]*>/i.test(h)?h.replace(/<head[^>]*>/i,function(x){return x+csp}):csp+h;
+document.open();document.write(h);document.close();});parent.postMessage({ready:1},'*')})();
+</script></body></html>

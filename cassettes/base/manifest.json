@@ -1,0 +1,14 @@
+{
+ "name": "底上げ",
+ "version": "d7422edda1",
+ "chars": 14806,
+ "parts": [
+  "00-core.txt",
+  "01-conversation.txt",
+  "02-thinking.txt",
+  "03-honesty.txt",
+  "04-tools-memory.txt",
+  "05-life.txt",
+  "06-basics.txt"
+ ]
+}
