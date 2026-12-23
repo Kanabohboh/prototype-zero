@@ -181,7 +181,7 @@ async function init() {
   Object.assign(app.settings, await db.kget('settings', {})); const lost = await cas.recover().catch(() => null);
   app.dev = await M.probe(); app.cat = await M.catalog(app.dev.f16 !== false); if (app.settings.over && crash?.action) app.settings.over = false;
   await replan(); app.fetch = await db.kget('fetch'); if (app.fetch) await db.kset('fetch', null); if (app.fetch && app.dev.gpu) app.needSetup = true; const facts = (await st.all()).length, cs = (await cas.list()).filter(c => c.on).length; app.lost = lost;
-  return { gpu: app.dev.gpu, model: app.dev.gpu ? app.plan.chat?.id : null, ctx: app.plan.ctx, facts, cassettes: cs };
+  return { gpu: app.dev.gpu, model: app.dev.gpu ? app.plan.chat?.id : null, ctx: app.plan.ctx, facts, cassettes: cs, dev: app.dev };
 }
 const ready = init(); ready.catch(e => console.error(e));
 const baseReady = ready.then(() => cas.ensureBase()).catch(e => { console.warn(e); app.baseErr = e.message; });
