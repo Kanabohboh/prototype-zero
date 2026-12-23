@@ -29,7 +29,34 @@ export function terms(text) {
   }
   return out;
 }
+// 自分で考えられるモデル（4Bくらいから）か
+export const canThink = b => b?.kind !== 'over' && b?.kind !== 'cpu' && (b?.model?.rank ?? b?.rank ?? 0) >= 80;
 export const termSet = t => new Set(terms(t));
+
+// 質問を「語のまとまり」に分ける。どこにでも出る語は軽く、話題を表す語は重く見る
+const PLAIN = new Set('何 誰 人 今 事 言 思 見 使 教 作 買 行 出 来 好 良 私 僕 俺 君 自 気 時 方 日 中 上 下 大 小 新 多 少 知 分 聞 話 合 入 持 取 決 始 変 違 直 悪 食 飲 最近 今日 昨日 明日 今度 元気 意味 理由 自分 時間 方法 名前 本当 普通 一番 簡単 全然 全部 最初 最後 大丈夫 必要 場所 結局 要 実際 相手 仕組 説明 詳 例 例えば 前 後 次 他 別 彼 彼女 お前 友達 学校 予定 感 所 物 食べ物 タイプ コツ おすすめ オススメ いい 言葉 質問 答え 問題 原因 危 早 速 高 低 長 短 強 弱 難 無理 下手 苦手 学問 出来事 勝手 毎日 結果 話題 しくみ どっち おいしく おいしい とは うまく うまい できない しない いらない つかない ならない わからない なりたい かっこいい かっこよく たくさん ちょっと しまった しよう どうし どうしよう なくなる なくて なった になる ている てしま'.split(' '));
+// ひらがなの長い続きの中に埋もれた語（しててやけどしちゃった → やけど）。見出しかキーワードにある時だけ使う
+export function hidden(text) {
+  const out = new Set();
+  for (const m of norm(text).matchAll(/[\u3040-\u309f]{4,}/g)) for (let n = 5; n >= 3; n--) for (let i = 0; i + n <= m[0].length; i++) { const t = m[0].slice(i, i + n); if (t !== m[0] && !STOP.has(t) && !PLAIN.has(t)) out.add(t); }
+  return [...out].slice(0, 40);
+}
+export function units(text) {
+  const out = [], seen = new Set();
+  for (const m of norm(text).matchAll(RUN)) {
+    const w = m[0]; if (seen.has(w)) continue; seen.add(w); const ts = terms(w); if (!ts.length) continue;
+    const c = w.charCodeAt(0), hira = c >= 0x3040 && c <= 0x309f;
+    out.push({ w, whole: ts.includes(w) ? w : ts[0], parts: ts.filter(t => t !== w), weight: hira || PLAIN.has(w) ? .15 : w.length === 1 && c > 127 ? .6 : 1, plain: hira || PLAIN.has(w) });
+  }
+  return out;
+}
+// 見出しとキーワードに合う度合い（0〜1）。tf は、その項目での語の重み（見出し5、キーワード4、本文1）
+export function fitOf(us, tf, extra = 0, rare = () => 1) {
+  const part = t => { const f = tf(t); return f >= 4 ? 1 : f > 0 ? .55 : 0; };
+  let sum = extra, all = extra, anchor = extra, lost = 0;
+  for (const u of us) { let m = part(u.whole); if (m < 1 && u.parts.length) m = Math.max(m, .85 * u.parts.reduce((s, t) => s + part(t), 0) / u.parts.length); const k = u.weight * rare(u); if (!m && !u.plain && u.w.length >= 3) lost = lost || 1; if (m === 1 && !u.plain && u.w.length >= 3) lost = -1; sum += k * m; all += k; if (!u.plain) anchor = Math.max(anchor, m); }
+  return anchor >= .5 && all ? sum / all * (lost > 0 ? .85 : 1) : anchor * .4; // 話題の柱になる語が、その項目に全くない時は控えめに
+}
 
 // Qwen系トークナイザー向けの控えめな見積もり（多めに数えて文脈あふれを防ぐ）
 export function estTokens(s) {

@@ -2,7 +2,7 @@
 // 25MBあってもメモリに全部載せない：流し読み → 小さい塊 → 圧縮ブロック＋区画ごとの索引としてIndexedDBへ。
 // 会話時は「質問の語が入っている索引の箱」と「当たった塊のブロック」だけを読む。
 import * as db from './db.js';
-import { terms, hash32, gz, ungz, sha, norm, sleep } from './text.js';
+import { terms, units, fitOf, hidden, hash32, gz, ungz, sha, norm, sleep } from './text.js';
 
 const BUCKETS = 48, SEG = 600, BLOCK_CHARS = 60000, CHUNK = 900, RAW = 512 * 1024;
 
@@ -166,25 +166,39 @@ export async function chunks(id, ns, lib) {
   return ns.map(n => out.get(n)).filter(Boolean);
 }
 
+const ALIAS = [[/やる気|めんどくさ|めんどい/, 'モチベーション'], [/ねむれ|寝れない|眠れ|寝付/, '不眠'], [/もうかる|儲か|稼げるって/, '詐欺']]; // 漢字とかなに割れて拾えない言い方
+// 会話で渡す資料を選ぶ。話題がよく合うものだけ。2件目は、1件目に近い強さの時だけ
+export function pick(refs) {
+  const w = r => Math.sqrt(r.score) * r.fit, ok = refs.filter(r => r.fit >= .46).sort((a, b) => w(b) - w(a));
+  return ok.filter((r, i) => i < 2 && w(r) > w(ok[0]) * .8);
+}
 export async function search(lib, query, k = 4, { filter } = {}) {
+  query = String(query).replace(/(について)?(詳しく|くわしく|簡単に)?(教えて|教えろ|説明して)(ください|くれ|ほしい|よ)?/g, ' ');
+  for (const [r, w] of ALIAS) if (r.test(query)) query += ' ' + w;
   const q = [...new Set(terms(query))].slice(0, 40);
   if (!q.length || !lib.n) return [];
-  const keys = [], want = new Map();
-  for (const t of q) { const b = hash32(t) % BUCKETS; if (!want.has(b)) want.set(b, []); want.get(b).push(t); }
+  const hid = hidden(query).filter(t => !q.includes(t)), keys = [], want = new Map();
+  for (const t of [...q, ...hid]) { const b = hash32(t) % BUCKETS; if (!want.has(b)) want.set(b, []); want.get(b).push(t); }
   for (let s = 0; s < lib.segs; s++) for (const b of want.keys()) keys.push(`${lib.id}|${String(s).padStart(4, '0')}|${b}`);
   const recs = await db.getMany('posts', keys);
   const post = new Map();
   recs.forEach((r, i) => { if (!r) return; for (const t of want.get(+keys[i].split('|').pop())) { const a = r.m.get(t); if (a) { if (!post.has(t)) post.set(t, []); post.get(t).push(a); } } });
-  const score = new Map(), hit = new Map();
+  const score = new Map(), hit = new Map(), found = new Map();
+  for (const t of hid) for (const a of post.get(t) || []) for (let i = 0; i < a.length; i += 2) if (a[i + 1] >= 4) { found.set(a[i], 1); score.set(a[i], Math.max(score.get(a[i]) || 0, 12)); }
   for (const [t, lists] of post) {
+    if (hid.includes(t)) continue;
     const df = lists.reduce((s, a) => s + a.length / 2, 0), idf = Math.log(1 + (lib.n - df + .5) / (df + .5)) * (t.length > 2 ? 1.25 : 1);
     for (const a of lists) for (let i = 0; i < a.length; i += 2) {
       const tf = a[i + 1]; score.set(a[i], (score.get(a[i]) || 0) + idf * tf * 2.2 / (tf + 1.2)); hit.set(a[i], (hit.get(a[i]) || 0) + 1);
     }
   }
-  const top = [...score].map(([n, s]) => [n, s * (0.6 + 0.4 * hit.get(n) / q.length)]).sort((a, b) => b[1] - a[1]).slice(0, filter ? Math.min(60, k * 4) : k * 2);
+  const top = [...score].map(([n, s]) => [n, s * (0.6 + 0.4 * (hit.get(n) || 0) / q.length)]).sort((a, b) => b[1] - a[1]).slice(0, filter ? Math.min(60, k * 4) : k * 2);
   const got = await chunks(lib.id, top.map(x => x[0]), lib), sc = new Map(top);
-  let res = got.map(c => ({ ...c, lib: lib.id, libName: lib.name, score: sc.get(c.n), cover: hit.get(c.n) / q.length }));
+  // その棚でありふれた語（AIの棚での「モデル」など）は軽く、珍しい語は重く
+  const df = t => (post.get(t) || []).reduce((s, a) => s + a.length / 2, 0), rare = u => { const d = df(u.whole); return d ? Math.max(.35, Math.min(1, Math.log(1 + lib.n / d) / Math.log(1 + lib.n / 4))) : u.w.length === 1 ? .7 : 1; };
+  const us = units(query), tfs = new Map(top.map(([n]) => [n, new Map()]));
+  for (const [t, lists] of post) for (const a of lists) for (let i = 0; i < a.length; i += 2) tfs.get(a[i])?.set(t, a[i + 1]);
+  let res = got.map(c => ({ ...c, lib: lib.id, libName: lib.name, score: sc.get(c.n), cover: (hit.get(c.n) || 0) / q.length, fit: fitOf(us, t => tfs.get(c.n).get(t) || 0, found.get(c.n) || 0, rare) }));
   if (filter) res = res.filter(filter);
   return res.sort((a, b) => b.score - a.score).slice(0, k);
 }

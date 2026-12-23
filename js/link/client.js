@@ -39,10 +39,10 @@ export class Client {
   brain(role) { const i = this.info?.[role] || this.info?.chat; return i ? new PcBrain(this, this.info[role] ? role : 'chat', i) : null; }
 }
 class PcBrain extends Brain {
-  constructor(c, role, i) { super({ id: 'pc-' + role, label: 'PC・' + i.label, kind: 'pc', ctx: i.ctx }); this.c = c; this.role = role; this.model = { rank: i.rank, vram: 0 }; this.ready = true; }
+  constructor(c, role, i) { super({ id: 'pc-' + role, label: 'PC・' + i.label, kind: 'pc', ctx: i.ctx }); this.c = c; this.role = role; this.model = { rank: i.rank, vram: 0, think: !!i.think }; this.ready = true; }
   async load() {} async unload() {}
-  async *generate({ messages, max, temperature, schema, signal, onState }) {
-    const c = this.c, id = rid(), parts = new Map(); let text = '', out = 0, end = null, acc = false, quiet = 0, wake, fail = null; const poke = () => wake?.(), ask = wide => c.ch.send({ op: 'ask', id, ep: c.ep, role: this.role, messages, max, temperature, schema }, wide);
+  async *generate({ messages, max, temperature, schema, signal, onState, think }) {
+    const c = this.c, id = rid(), parts = new Map(); let text = '', out = 0, end = null, acc = false, quiet = 0, wake, fail = null; const poke = () => wake?.(), ask = wide => c.ch.send({ op: 'ask', id, ep: c.ep, role: this.role, messages, max, temperature, schema, think }, wide);
     const take = () => { for (let hit = true; hit;) { hit = false; for (const [at, s] of parts) if (at <= text.length) { parts.delete(at); if (at + s.length > text.length) { text += s.slice(text.length - at); hit = true; } } } };
     c.asks.set(id, m => {
       quiet = 0; if (m.op === 'here') { if (!acc) ask(); return; } if (m.op === 'acc') acc = true; // 合い言葉が変わっていたら、新しいもので頼み直す

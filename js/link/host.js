@@ -9,7 +9,7 @@ export class Host {
   attach(d) { d.ch ??= new Channel(this.mesh, d, 'b', m => this.got(d, m).catch(e => M.log(`スマホからの依頼でエラー：${e.message}`))); }
   save() { return db.kset('linkDevices', this.devs.map(({ id, name, key, topic, at }) => ({ id, name, key, topic, at }))); }
   get up() { return this.mesh?.up || 0; }
-  info() { const P = this.brains.plan, one = r => { const m = P[r]; return m && this.brains.has(r) ? { label: m.label, rank: m.rank, ctx: m.cpu ? m.ctx : P.ctx || 2048, cpu: !!m.cpu } : null; }; return { chat: one('chat'), code: one('code') }; }
+  info() { const P = this.brains.plan, one = r => { const m = P[r]; return m && this.brains.has(r) ? { label: m.label, rank: m.rank, think: !!m.think && !m.cpu, ctx: m.cpu ? m.ctx : P.ctx || 2048, cpu: !!m.cpu } : null; }; return { chat: one('chat'), code: one('code') }; }
 
   // QRを出す。中身は1回だけ使える秘密で、10分で切れる
   async pair() {
@@ -35,7 +35,7 @@ export class Host {
     if (m.op !== 'ask') return; if (m.ep !== EP) return here(); if (j) return d.ch.send({ op: 'acc', id: m.id });
     const ms = m.messages; if (!Array.isArray(ms) || !ms.length || ms.length > 60 || !ms.every(x => ['system', 'user', 'assistant'].includes(x?.role) && typeof x.content === 'string') || ms.reduce((a, x) => a + x.content.length, 0) > 120000) return d.ch.send({ op: 'err', id: m.id, m: 'PCが受け取れない形の依頼でした' });
     if ([...this.jobs.values()].filter(x => !x.end).length >= 4) return d.ch.send({ op: 'err', id: m.id, m: 'PCが混み合っています' });
-    const job = { id: m.id, text: '', sent: 0, ac: new AbortController(), req: { messages: ms.map(({ role, content }) => ({ role, content })), max: Math.min(2048, Math.max(1, m.max | 0 || 400)), temperature: Math.min(2, Math.max(0, +m.temperature || 0)), ...(m.schema && typeof m.schema === 'object' ? { schema: m.schema } : {}) }, role: ['chat', 'code', 'math'].includes(m.role) ? m.role : 'chat' };
+    const job = { id: m.id, text: '', sent: 0, ac: new AbortController(), req: { messages: ms.map(({ role, content }) => ({ role, content })), max: Math.min(2048, Math.max(1, m.max | 0 || 400)), temperature: Math.min(2, Math.max(0, +m.temperature || 0)), ...(m.think === true ? { think: true } : {}), ...(m.schema && typeof m.schema === 'object' ? { schema: m.schema } : {}) }, role: ['chat', 'code', 'math'].includes(m.role) ? m.role : 'chat' };
     this.jobs.set(id, job); d.ch.send({ op: 'acc', id: m.id }); this.chain = this.chain.then(() => this.work(d, job)).finally(() => setTimeout(() => this.jobs.delete(id), 300000));
   }
   replay(d, j, at) { if (at < j.text.length || !j.end) d.ch.send({ op: 't', id: j.id, at: Math.min(at, j.text.length), s: j.text.slice(at) }, true); if (j.end) d.ch.send(j.end, true); }

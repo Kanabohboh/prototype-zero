@@ -27,11 +27,11 @@ export class WebLLMBrain extends Brain {
       w.postMessage({ op: 'load', model: this.model.id, ctx: this.ctx, appConfig: this.opt.appConfig });
     });
   }
-  async *generate({ messages, max = 512, temperature, schema, signal }) {
+  async *generate({ messages, max = 512, temperature, schema, signal, think }) {
     const id = ++this.seq, q = []; let wake; this.wait.set(id, { push: m => { q.push(m); wake?.(); } });
     const stop = () => this.w.postMessage({ op: 'stop' }); signal?.addEventListener('abort', stop);
     if (this.prev) await Promise.race([this.prev, new Promise(r => setTimeout(r, 8000))]); this.prev = new Promise(r => this.ends.set(id, r)); // 途中で止めた前の回答が、本当に終わってから次を頼む
-    this.w.postMessage({ op: 'gen', id, messages, max, temperature, schema, noThink: this.model.think });
+    this.w.postMessage({ op: 'gen', id, messages, max, temperature, schema, noThink: this.model.think && !think });
     try {
       for (;;) {
         while (q.length) { const m = q.shift(); if (m.ev === 'tok') yield m.t; else if (m.ev === 'done') { this.stats = m; return; } else if (m.ev === 'error') throw new Error(m.message); }

@@ -2,7 +2,15 @@
 import * as db from './db.js'; import * as lib from './library.js'; import * as cas from './cassette.js'; import * as st from './stores.js';
 import * as F from './files.js'; import { runTools, looksWordProblem, evaluate, fmt, normalizeNumbers } from './tools.js';
 import { wikiQuery, wikiSearch, firstSentences } from './wiki.js'; import * as teach from './teach.js'; import { build, systemOf, echoes, same, greeting, CORE } from './context.js';
-import { norm, uid, clip, estTokens, terms } from './text.js';
+import { norm, uid, clip, estTokens, cutToTokens, terms, canThink } from './text.js';
+
+// 話を共有しているだけか。「〜のコツ」「〜の違い」のように名詞で止めた質問は、質問として扱う
+const TOPIC = /(方法|コツ|違い|仕組み|しくみ|の仕方|[ぁ-ん]方|理由|意味|とは|使い分け|対処|対処法|手順|原因|おすすめ|基本|注意|進行|設定|決まり|関係|メニュー|こと|言語|大丈夫|平気|だっけ|ってある|いくらかかる|まで|かな|の|は|方がいい|いい)[。!！]*$/;
+export const isShare = (t, st) => !st.isQuestion(t) && !MAKE.test(t) && !TOPIC.test(t) && !/(して|ください|お願い|頼む|教えて|ちょうだい)[。!！]*$/.test(t);
+// 困りごと・やりたいこと。合う資料があれば、聞かれていなくても使う
+export const trouble = t => /(ない|困|ひどい|痛|つらい|しんどい|苦手|だめ|ダメ|遅い|遅く|重い|たい[。!！]*$|たいん|ちゃった|てしまった|なった|された|止まら|落ちる|だるい|負ける|難し|むず|膨ら|臭|緊張|イライラ|かもしれ|自信|悩|なくし|になる|すぎ|落ち込|燃え尽き|暇|寂し|さみし|途中で|が出た|うまくいか|になって|わからなく|言いづらい|誘われ|眠れ|下手|わからん|怖|苦い|やばい|へこ)/.test(t);
+// ゼロ自身の好みなどを聞く雑談には、資料を付けない
+export const aboutAI = t => /^(ねえ)?(お前|君|きみ|あなた|ゼロ)(は|の|って)/.test(t) || /(お前|君|きみ|あなた)は?[。?？]*$/.test(t) || (/(好き|嫌い|苦手)な.{1,8}(は|って|ある|何|なに)/.test(t) && !/(僕|俺|私|わたし|自分)/.test(t));
 
 const CODE_RE = /(コード|プログラム|関数|スクリプト|クラス|メソッド|アルゴリズム|デバッグ|リファクタ|コンパイル|バグ|例外|設計書|仕様書|スキーマ|正規表現|変数|配列|ループ|再帰|非同期|テストを書|実装|デザインパターン|設計パターン|フレームワーク|ライブラリ|html|css|javascript|typescript|\bjs\b|\bts\b|python|パイソン|\bphp\b|\bsql\b|\bgo言語|golang|\brust\b|\bjava\b|\bruby\b|\bc\+\+|\bc#|c言語|swift|kotlin|react|vue|node\.?js|\bgit\b|\bapi\b|docker|\bjson\b|syntaxerror|typeerror|referenceerror|undefined|nullpointer|traceback|segmentation fault|npm|webアプリ|サイトを作|アプリ(を|の)?(作|つく|開発)|ツールを作|ゲームを作|ページを作|(管理|記録|計算|タイマー|メモ|クイズ|カレンダー|家計簿).{0,8}アプリ)/i;
 const MAKE = /(作って|つくって|作りたい|作ろう|書いて|作成|生成|用意して|出して|実装して|ほしい|欲しい|サンプル|例を|見せて|(作|つく)れる)/;
@@ -38,13 +46,18 @@ export function customize(html, ask) {
 const trimLoop = s => { // 小さいモデルが同じ言葉を繰り返し始めたら止める
   if (s.length < 120) return -1; for (const n of [12, 24, 48, 90]) { const t = s.slice(-n); if (t.trim().length < 4) continue; let c = 0, p = s.length - n; while (p >= 0 && s.slice(p, p + n) === t) { c++; p -= n; } if (c >= (n < 20 ? 6 : 4)) return p + n * 2; } return -1;
 };
-export const clean = s => s.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/^\s*(ゼロ|アシスタント|assistant)\s*[:：]\s*/i, '').replace(/<\|[^|]*\|>/g, '').replace(/^\s+/, '');
+export const clean = s => s.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/^[\s\S]*<\/think>/, '').replace(/^\s*(ゼロ|アシスタント|assistant)\s*[:：]\s*/i, '').replace(/<\|[^|]*\|>/g, '').replace(/^\s+/, '');
 
 // 小さいモデルには、短い前置きだけを渡す（長いルールはそのまま言い返してしまう）
 // 大きさで渡し方を変える：1B未満はごく短く、4Bまでは役割と答え方をふつうの文で、それより上は全部のルールを渡す
 const isCodeLib = l => l.bundled === 'code' || /コード|code/i.test(l.kind || ''); // 雑談の時に、コードの部品を資料として渡さない
-const tiny = b => b.model?.rank <= 42 || /(^|[^\d.])0\.\d+B|350M|135M/i.test(b.label || ''), liteOf = b => b.kind === 'over' ? 'over' : b.kind === 'cpu' ? (tiny(b) ? 'cpu' : 'mid') : tiny(b) ? 'small' : b.model?.rank <= 86 ? 'mid' : false;
+const tiny = b => b.model?.rank <= 42 || /(^|[^\d.])0\.\d+B|350M|135M/i.test(b.label || ''), liteOf = b => canThink(b) ? 'free' : b.kind === 'over' ? 'over' : b.kind === 'cpu' ? (tiny(b) ? 'cpu' : 'mid') : tiny(b) ? 'small' : b.model?.rank <= 86 ? 'mid' : false;
+// じっくり考えてから答えた方がよい質問か
+const HARD = /(なぜ|なんで|どうして|理由|比べ|比較|どっち|どちら|計画|考えて|設計|戦略|作戦|順番|証明|解いて|解き方|原因|べき|メリット|デメリット|アイデア|案を|矛盾|推理|もし.{2,}たら|どうすれば|どうしたら|改善)/;
+export const needThink = (t, mode = 'auto') => mode === 'on' ? t.length > 6 : mode === 'off' ? /(じっくり|よく|深く|ちゃんと)考えて/.test(t) : HARD.test(t) || t.length > 90;
 export class Agent {
+  // 会話用の頭脳が、自分で考えられる大きさか（まだ読み込んでいなくても分かる範囲で）
+  thinks() { const pc = this.b.pc; return canThink(pc?.on ? (pc.state === 'ok' ? pc.brain('chat') : null) : this.b.over ? null : this.b.cur?.role === 'chat' ? this.b.cur : this.b.plan?.chat); }
   constructor({ brains, settings, onEvent }) { this.b = brains; this.set = settings; this.ev = onEvent || (() => {}); }
 
   // ch: {id}, history: 直前までの発言, text: 今の発言, files: 今回添付, chatFiles: このチャットのファイル, on(msg): 表示更新
@@ -101,8 +114,9 @@ export class Agent {
       return say('記憶とこれまでの会話を探しましたが、見つかりませんでした。教えてもらえれば覚えておきます。');
     }
 
+    const thinks = !code && this.thinks(); // 考えられるモデルには、決まった返事を使わず自分の言葉で答えさせる
     // 名前とできることは、小さいモデルだと作り話になるので、本当のことをコードが答える（名前を付けかえている時はモデルに任せる）
-    const nm = !code && !files.length && text.length < 30 && text.trim(), named = nm && (await st.soul()).some(s => /名前|名乗|呼/.test(s.text));
+    const nm = !thinks && !code && !files.length && text.length < 30 && text.trim(), named = nm && (await st.soul()).some(s => /名前|名乗|呼/.test(s.text));
     if (nm && !named && /^((あなた|君|きみ|お前|おまえ|ゼロ|キミ)(の名前|(は|って)(誰|だれ|何者|なに|何(なの|ですか|[？?]|$)))|(誰|だれ|何者)(なの|ですか|だ)?[？?]*$|お?名前(は|って|を教えて|なに|何).{0,5}$|自己紹介)/.test(nm)) return say(this.b.pc?.on ? 'ゼロです。今は、つないだPCの中のモデルで考えています。スマホとPCの間は暗号化して送り、ほかの会社のAIには送りません。' : 'ゼロです。この端末の中だけで動いているAIです。話した内容は外へ送りません。');
     if (nm && /^((あなた|君|きみ|お前|おまえ|ゼロ|キミ|ここ|これ)(は|って|なら|で|に)?、?)?(何|なに)(が|を|か)?(できる|出来る|してくれる|頼める)/.test(nm)) return say('正確にできるのは、計算・割合・単位の変換・日付の計算・タイマー、言われたことを覚えて思い出すこと、ファイルの置き換えや編集、カセットに入っているアプリやコードを出すことです。\n\n雑談や質問にも答えますが、中のモデルが小さいので、事実は間違えることがあります。');
 
@@ -119,16 +133,16 @@ export class Agent {
     // 7. 資料集め
     let extra = '', refs = [], brainRole = code ? 'code' : 'chat';
     const [facts, soul, baseLib] = await Promise.all([st.recall(text, { k: 4, since: t0 }), st.soul(), cas.base()]);
-    if (act.length || (await cas.packs()).length) { refs = await cas.find(text, code ? act : act.filter(a => !isCodeLib(a.lib)), code ? 3 : 2); const top = refs[0]?.score || 0; refs = refs.filter(r => r.cover >= .3 && r.score > top * .45 && (r.score > 3 || r.cover >= .5)); refs = refs.filter(r => r.kind !== '完成品'); }
+    if (act.length || (await cas.packs()).length) { refs = await cas.find(text, code ? act : act.filter(a => !isCodeLib(a.lib)), code ? 3 : 10); if (code) { const top = refs[0]?.score || 0; refs = refs.filter(r => r.cover >= .3 && r.score > top * .45 && (r.score > 3 || r.cover >= .5)); } refs = refs.filter(r => r.kind !== '完成品'); if (!code) refs = aboutAI(text) ? [] : lib.pick(refs); }
     const wq = !code && !files.length ? wikiQuery(text) : null;
-    const known = refs.some(r => r.cover >= .6) || facts.some(f => f.item.kind === 'study' && f.strong >= 1);
+    const known = refs.some(r => code ? r.cover >= .6 : r.fit >= .46) || facts.some(f => f.item.kind === 'study' && f.strong >= 1);
     if (wq && (wq.explicit || (!known && this.set.wikiAuto !== false))) {
       const r = await this.wiki({ q: wq, text, msg, up, signal }); if (r) return r;
       extra = 'この件の資料は手元にない。確実に知っていることだけを短く答え、自信がなければ「わかりません」と言う。';
     }
     if (!code && looksWordProblem(text)) { const r = await this.wordProblem({ text, msg, up, signal, say }); if (r) return r; }
 
-    const shareOnly = /[ぁ-んァ-ヶ一-龠]/.test(text) && !code && !files.length && !st.isQuestion(text) && !MAKE.test(text) && !/(して|ください|お願い|頼む|教えて)[。!！]*$/.test(text);
+    const shareOnly = /[ぁ-んァ-ヶ一-龠]/.test(text) && !code && !files.length && isShare(text, st) && !(refs[0] && trouble(text));
     // 共有しているだけの時は「会話の進め方」だけを見る（ほかの章の例文が話に混ざらないように）
     const baseRefs = baseLib && !code ? (await lib.search(baseLib, text, 1, shareOnly ? { filter: r => r.h.startsWith('会話の進め方') } : {})).filter(r => r.score > 7 && r.cover >= .25) : [];
     if (shareOnly && !extra) extra = 'ユーザーは話を共有しているだけ。作業や提案に変えず、相手の言葉を拾って1〜2文で反応する。質問するなら1つまで。';
@@ -142,35 +156,46 @@ export class Agent {
     if (code && brain.role !== 'code' && brain.kind !== 'over') msg.notes.push((brain.kind === 'pc' ? 'PCに' : '端末に') + 'コード用モデルが入っていないので、会話用モデルとカセットで答えています。');
     const lite = liteOf(brain); if (lite && shareOnly) extra = ''; // 小さい頭脳は細かい指示文をそのまま言い返しやすいので、渡さない
     if (lite && !code && /^この件の資料/.test(extra)) extra = ''; if (lite && code) extra = '動くコードを、省略せずに1つ書いてください。';
-    const out = lite === 'over' ? 256 : brain.kind === 'cpu' ? (code ? 640 : 340) : lite === 'mid' ? (code ? (brain.ctx >= 4096 ? 1500 : 800) : 420) : code ? (brain.ctx >= 4096 ? 1500 : 800) : brain.ctx >= 4096 ? 700 : 420;
-    const all = lite ? (code ? refs : shareOnly ? [] : refs.filter(r => r.cover >= .6)) : // 小さいモデルには、よく合う資料だけ。雑談には付けない
+    const out = lite === 'over' ? 256 : brain.kind === 'cpu' ? (code ? 640 : 340) : lite === 'free' ? (code ? (brain.ctx >= 4096 ? 1500 : 800) : brain.ctx >= 4096 ? 900 : 500) : lite === 'mid' ? (code ? (brain.ctx >= 4096 ? 1500 : 800) : 420) : code ? (brain.ctx >= 4096 ? 1500 : 800) : brain.ctx >= 4096 ? 700 : 420;
+    // 手当てや毒のように、言い換えを間違えると危ない項目は、小さいモデルに書き直させず、カセットの文をそのまま出す
+    const risky = !code && lite && lite !== 'free' && !files.length && refs[0]?.fit >= .5 && /119番|有毒|応急|受診|病院へ/.test(refs[0].text) && refs[0];
+    if (risky) { msg.refs = [{ lib: risky.lib, name: risky.libName, h: risky.h, n: risky.n }]; msg.notes.push('大事な内容なので、カセットの文をそのまま出しています。'); return say(risky.text.replace(/^(キーワード|#+).*\n/gm, '').trim()); }
+    const all = lite ? (code ? refs : shareOnly ? [] : lite === 'free' && !refs.length ? baseRefs.filter(r => r.fit >= .46 && !/^(会話の進め方|考え方|わからない時|道具と)/.test(r.h)) : refs) : // 小さいモデルには、よく合う資料だけ。雑談には付けない
       [...refs, ...baseRefs];
     // 前に出てしまった「指示文の言い返し」を会話の続きとして見せると、まねをして繰り返すので、その分は外す
     const rules = [CORE, baseLib?.always || '', ...act.map(a => a.always)].join('\n'), past = []; for (let i = 0; i < history.length; i++) { const a = history[i], b = history[i + 1]; if (a.role === 'user' && b?.role !== 'user' && b && (echoes(b.text, rules, a.text) || (lite && (b.text.replace(/[\s。！!？?]/g, '').length < 6 || past.some(p => p.role === 'assistant' && same(p.text, b.text)))))) { i++; continue; } past.push(a); }
-    const p = build({ ctx: brain.ctx, out, soul, base: baseLib?.always || '', cassette: cas.alwaysBlock(act), facts, refs: all, files: fileRefs, extra, history: past, user: text, code, lite, own: lite ? (await teach.all()).filter(x => x.messages.length === 2).map(x => x.messages.map(m => m.content)) : [] });
+    const deep = lite === 'free' && !code && brain.model?.think && brain.ctx >= 4096 && needThink(text, this.set.think), room = deep ? 1100 : 0;
+    const p = build({ ctx: brain.ctx, out: out + room, soul, base: baseLib?.always || '', cassette: cas.alwaysBlock(act), facts, refs: all, files: fileRefs, extra, history: past, user: text, code, lite, own: lite && lite !== 'free' ? (await teach.all()).filter(x => x.messages.length === 2).map(x => x.messages.map(m => m.content)) : [] });
     msg.role2 = brainRole; msg.model = brain.label; msg.kind = brain.kind; msg.refs = p.used.filter(r => r.tag === '資料' && r.lib !== 'base').map(r => ({ lib: r.lib, name: r.libName, h: r.h, n: r.n })); msg.recalled = facts.length || undefined;
-    const req = { messages: p.messages, max: shareOnly && brainRole === 'chat' ? 180 : out, temperature: code ? 0.25 : again ? 0.85 : lite ? 0.5 : 0.6, signal }, opt = code || /(ルール|指示|カセット|あなた|きみ|君|ゼロ)/.test(text) ? {} : { rules, user: text, prior: (lite ? history : []).slice(-6).map(m => m.text) };
+    const req = { messages: p.messages, max: shareOnly && brainRole === 'chat' && lite !== 'free' ? 180 : out + room, think: deep || undefined, temperature: code ? 0.25 : again ? 0.85 : lite === 'free' ? 0.7 : lite ? 0.5 : 0.6, signal }, opt = code || /(ルール|指示|カセット|あなた|きみ|君|ゼロ)/.test(text) ? {} : { rules, user: text, prior: (lite ? history : []).slice(-6).map(m => m.text) };
     // 指示文をそのまま言い返し始めたら捨てて、前置きも前の会話も外して言い直す（2回まで。最後は出たものをそのまま見せる）。小さいモデルは、前の自分の返事や相手の言葉をそのまま写すこともある
-    for (let n = 0, r = await this.stream(brain, req, msg, up, opt); r === null; n++) { msg.text = msg.lead || ''; r = await this.stream(brain, { ...req, messages: [lite && !n ? p.messages[0] : { role: 'system', content: 'あなたは親切な日本語のAIアシスタントです。' }, { ...p.messages.at(-1) }], temperature: n ? 1 : 0.75 }, msg, up, n ? {} : opt); }
+    for (let n = 0, r = await this.stream(brain, req, msg, up, { ...opt, room }); r === null; n++) { msg.text = msg.lead || ''; r = await this.stream(brain, { ...req, think: undefined, max: out, messages: [lite && !n ? p.messages[0] : { role: 'system', content: 'あなたは親切な日本語のAIアシスタントです。' }, { ...p.messages.at(-1) }], temperature: n ? 1 : 0.75 }, msg, up, n ? {} : opt); }
     // 前の返事と一字一句同じ文（決まり文句の使い回し）は落とす。次の文脈にも残さない
     if (lite && !code && !msg.stopped) { const old = new Set(history.filter(m => m.role === 'assistant').slice(-6).flatMap(m => m.text.match(/[^。！？!?\n]+[。！？!?]*/g) || []).map(x => x.trim()).filter(x => x.length >= 8)), keep = (msg.text.match(/[^。！？!?\n]+[。！？!?]*\n*/g) || []).filter(x => !old.has(x.trim())); if (keep.length && keep.join('').trim().length >= 4) { msg.text = keep.join('').trim(); up(); } }
     if (!ex && !code && !again && !msg.stopped && !msg.error && lite !== 'cpu' && lite !== 'small' && lite !== 'over') this.later = { text, id: msg.id, chat };
     return msg;
   }
 
-  async stream(brain, req, msg, up, { head = '', rules = '', user = '', prior = [] } = {}) {
-    const lead = msg.lead ? msg.lead + '\n\n' : ''; let raw = '', last = 0, seen = 60, echo = false; msg.model = brain.label; msg.kind = brain.kind; msg.live = true; up();
+  async stream(brain, req, msg, up, { head = '', rules = '', user = '', prior = [], room = 0 } = {}) {
+    const lead = msg.lead ? msg.lead + '\n\n' : ''; let raw = '', idea = '', last = 0, seen = 60, echo = false; msg.model = brain.label; msg.kind = brain.kind; msg.live = true; up();
     const ac = new AbortController(); req.signal?.addEventListener('abort', () => ac.abort()); if (req.signal?.aborted) ac.abort();
     try {
       for await (const t of this.b.run(brain, { ...req, signal: ac.signal, onState: t => { msg.status = t; up(); }, onRead: p => { msg.status = `読んでいます ${Math.round(p * 100)}%`; up(); } })) {
         delete msg.status;
-        raw += t; const cut = trimLoop(raw); if (cut > 0) { raw = raw.slice(0, cut); msg.notes.push('同じ言葉の繰り返しになったので、途中で止めました。'); ac.abort(); msg.text = lead + head + clean(raw); break; }
+        raw += t;
+        if (room && /^\s*<think>/.test(raw) && !raw.includes('</think>')) { // 考えている途中。長くなりすぎたら切り上げて、そこまでの考えを使って答えさせる
+          msg.status = '考えています'; const now = performance.now(); if (now - last > 400) { last = now; up(); }
+          if (estTokens(raw) > room * 1.25 || trimLoop(raw) > 0) { idea = raw.replace(/^\s*<think>\s*/, ''); ac.abort(); break; } continue;
+        }
+        const cut = trimLoop(raw); if (cut > 0) { raw = raw.slice(0, cut); msg.notes.push('同じ言葉の繰り返しになったので、途中で止めました。'); ac.abort(); msg.text = lead + head + clean(raw); break; }
         if (rules && raw.length >= seen) { seen = raw.length + 40; if (echoes(clean(raw), rules, user)) { ac.abort(); echo = true; break; } }
         msg.text = lead + head + clean(raw); const now = performance.now(); if (now - last > 50) { last = now; up(); }
         if (ac.signal.aborted) break;
       }
       if (brain.stats) msg.stats = { n: brain.stats.n, tps: brain.stats.tps, ttft: brain.stats.ttft }; if (brain.kind === 'over' && brain.stats) { msg.notes.push(`オーバーモデルの実測：${brain.stats.tps.toFixed(2)} tok/s、返事が始まるまで${brain.stats.ttft.toFixed(0)}秒`); this.ev({ type: 'over', stats: brain.stats }); } if (brain.stats?.reason === 'length') msg.cut = true;
     } catch (e) { msg.error = clip(e.message, 200); msg.notes.push('途中で止まりました：' + msg.error); }
+    if (room && !idea && !req.signal?.aborted && !msg.error && !clean(raw).trim() && raw.trim()) idea = raw.replace(/^\s*<think>\s*/, '').replace('</think>', '');
+    if (idea && !req.signal?.aborted) { const m = req.messages, end = m.at(-1); return this.stream(brain, { ...req, think: undefined, max: Math.max(300, req.max - room), messages: [...m.slice(0, -1), { ...end, content: `${end.content}\n\n（ここまでに自分で考えたこと。これを踏まえて、答えだけを日本語で書く）\n${cutToTokens(idea.slice(-1800), 700)}` }] }, msg, up, { head, rules, user, prior }); }
     if (!echo && rules && !req.signal?.aborted && !msg.error && echoes(clean(raw), rules, user, prior)) echo = true;
     if (echo && !req.signal?.aborted) { delete msg.status; return null; }
     if (req.signal?.aborted) msg.stopped = true; if (!msg.text.trim()) msg.text = lead + (msg.stopped ? '（停止しました）' : 'うまく言葉にできませんでした。言い方を変えてもう一度お願いします。');
