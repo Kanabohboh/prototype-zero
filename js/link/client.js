@@ -1,0 +1,56 @@
+// スマホ側：PCを頭脳として使う。性格・カセット・蓄え・道具はスマホのままで、組み立てた文脈だけをPCへ送る。
+import * as db from '../db.js'; import * as M from '../models.js'; import { Brain } from '../brain/brain.js'; import { Mesh, Channel, fromQR, newPair, pubOf, agree, rid, unb64 } from './wire.js';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+export const readLink = t => String(t).match(/#pair=1\.([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/)?.[1] || '';
+export class Client {
+  constructor({ onChange }) { this.onChange = onChange || (() => {}); this.pc = null; this.info = null; this.state = 'none'; this.asks = new Map(); }
+  get on() { return !!this.pc; }
+  set(s) { if (this.state !== s) { this.state = s; M.log(`PC：${s}`); } this.onChange(); }
+  async start() { this.pc = await db.kget('linkPC', null); if (this.pc) this.listen(); return !!this.pc; }
+  listen() {
+    this.mesh ??= new Mesh(undefined, () => { if (this.mesh?.up) this.hello(); this.onChange(); }); this.ch?.close(); this.ch = new Channel(this.mesh, this.pc, 'a', m => this.got(m)); this.set('find'); this.hello();
+    if (this.wired) return; this.wired = true; let away = 0; const back = () => { if (!this.pc) return; if (away && Date.now() - away > 4000) this.mesh.kick(); away = 0; this.hello(); }; // iPhoneは画面を離れると通信を止める。戻ったらすぐつなぎ直す
+    document.addEventListener('visibilitychange', () => { if (document.hidden) away = Date.now(); else back(); }); addEventListener('online', () => this.pc && this.mesh.kick()); setInterval(() => { if (!document.hidden && this.pc) this.hello(); }, 30000);
+  }
+  hello() { if (!this.pc || !this.ch) return; const t = this.heard || 0; this.ch.send({ op: 'hi' }); clearTimeout(this.wait); this.wait = setTimeout(() => { if (this.pc && (this.heard || 0) === t) { this.set('away'); this.ch.send({ op: 'hi' }, true); } }, 7000); }
+  got(m) {
+    this.heard = Date.now(); if (m.op === 'gone') return this.forget(true);
+    if (m.op === 'here') { this.ep = m.ep; this.info = m.info; this.pc.info = m.info; clearTimeout(this.wait); this.set('ok'); for (const f of this.waiters?.splice(0) || []) f(true); } else if (this.state !== 'ok' && this.ep) this.set('ok');
+    if (m.op === 'here') { for (const a of this.asks.values()) a(m); } else this.asks.get(m.id)?.(m);
+  }
+  // QRの秘密から鍵を作る。スマホは新しい鍵で声をかけ、PCが応えたら完了
+  async pair(secret, onStep = () => {}) {
+    const s = unb64(secret), mesh = this.mesh ??= new Mesh(undefined, () => { if (this.mesh?.up) this.hello(); this.onChange(); }), me = await newPair(), pub = await pubOf(me); let ok; const got = new Promise(r => { ok = r; });
+    const ch = new Channel(mesh, await fromQR(s), 'a', m => { if (m.op === 'ok') ok(m); }), ua = navigator.userAgent, name = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : 'スマホ'; onStep('中継所につないでいます');
+    try {
+      let m; for (let i = 0; i < 40 && !m; i++) { if (mesh.up) { onStep('PCを呼んでいます'); await ch.send({ op: 'pair', pub, name }, true); } m = await Promise.race([got, sleep(1000)]); }
+      if (!m) throw new Error(mesh.up ? 'PCから返事がありません。PCの画面にQRが出たままか確かめて、もう一度読んでください' : '中継所につながりませんでした。電波のよい所でもう一度試してください');
+      const k = await agree(me, m.pub, s); this.pc = { ...k, id: m.id, at: Date.now() }; this.ep = null; this.listen(); if (!await this.reach(12000)) throw new Error('鍵の交換のあと、PCの声が届きませんでした。もう一度QRを読んでください');
+      await db.kset('linkPC', { key: k.key, topic: k.topic, id: m.id, at: Date.now() }); navigator.storage?.persist?.().catch(() => {}); M.log('PCとつながった');
+    } catch (e) { this.ch?.close(); this.ch = null; this.pc = null; this.set('none'); throw e; } finally { ch.close(); }
+  }
+  async forget(byPC) { if (!byPC) await this.ch?.send({ op: 'bye' }, true); await sleep(200); this.ch?.close(); this.ch = this.pc = this.info = null; await db.kset('linkPC', null); this.mesh?.close(); this.mesh = null; this.set('none'); this.onGone?.(byPC); }
+  async reach(ms = 8000) { if (this.state === 'ok' && Date.now() - (this.heard || 0) < 45000) return true; let t; const ok = await new Promise(r => { (this.waiters ??= []).push(r); this.hello(); const again = setInterval(() => this.hello(), 2500); t = setTimeout(() => r(false), ms); this.stopAgain = () => clearInterval(again); }); clearTimeout(t); this.stopAgain?.(); return ok; }
+  brain(role) { const i = this.info?.[role] || this.info?.chat; return i ? new PcBrain(this, this.info[role] ? role : 'chat', i) : null; }
+}
+class PcBrain extends Brain {
+  constructor(c, role, i) { super({ id: 'pc-' + role, label: 'PC・' + i.label, kind: 'pc', ctx: i.ctx }); this.c = c; this.role = role; this.model = { rank: i.rank, vram: 0 }; this.ready = true; }
+  async load() {} async unload() {}
+  async *generate({ messages, max, temperature, schema, signal, onState }) {
+    const c = this.c, id = rid(), parts = new Map(); let text = '', out = 0, end = null, acc = false, quiet = 0, wake, fail = null; const poke = () => wake?.(), ask = wide => c.ch.send({ op: 'ask', id, ep: c.ep, role: this.role, messages, max, temperature, schema }, wide);
+    const take = () => { for (let hit = true; hit;) { hit = false; for (const [at, s] of parts) if (at <= text.length) { parts.delete(at); if (at + s.length > text.length) { text += s.slice(text.length - at); hit = true; } } } };
+    c.asks.set(id, m => {
+      quiet = 0; if (m.op === 'here') { if (!acc) ask(); return; } if (m.op === 'acc') acc = true; // 合い言葉が変わっていたら、新しいもので頼み直す
+      if (m.op === 't') { acc = true; const old = parts.get(m.at); if (!old || old.length < m.s.length) parts.set(m.at, m.s); take(); } if (m.op === 'end') end = m; if (m.op === 'err') fail = new Error(m.m); if (m.op === 'lost') { if (!text) { c.ep = m.ep; acc = false; ask(); } else fail = new Error('途中でPCのページが開き直されました。再生成を押してください'); } poke();
+    });
+    const stop = () => { c.ch?.send({ op: 'stop', id }); poke(); }; signal?.addEventListener('abort', stop);
+    // 1秒ごとに見回る（画面を離れている間は止まるので、その時間は数えない）。静かすぎたら「どこまで届いたか」を伝えて続きをもらう
+    const tick = setInterval(() => { if (!c.ch) { fail = new Error('PCとの接続が外されました'); return poke(); } quiet++; if (!acc && quiet % 3 === 0) ask(quiet > 3); else if (acc && (quiet % 4 === 0 || (parts.size && quiet > 1))) c.ch.send({ op: 'from', id, at: text.length }, quiet > 6); if (quiet === 4 && !text) onState?.(acc ? 'PCがモデルを用意しています' : 'PCを呼んでいます'); if (quiet > 40) { fail = new Error('PCから返事が来なくなりました。PCがスリープしていないか確かめてください'); c.set('away'); } poke(); }, 1000);
+    try {
+      ask(); for (;;) {
+        if (out < text.length) { const s = text.slice(out); out = text.length; yield s; continue; } if (signal?.aborted) return; if (end && text.length >= end.len) { this.stats = end.stats; this.label = 'PC・' + end.label; return; } if (end) c.ch.send({ op: 'from', id, at: text.length }, true); if (fail) throw fail;
+        await new Promise(r => { wake = r; }); 
+      }
+    } finally { clearInterval(tick); c.asks.delete(id); signal?.removeEventListener('abort', stop); if (!end && !fail && !signal?.aborted) c.ch?.send({ op: 'stop', id }); }
+  }
+}

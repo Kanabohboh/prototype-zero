@@ -41,6 +41,10 @@ export class Brains {
   }
   // 会話中の切り替え。会話の途中では新しいダウンロードをしない（ダウンロードは起動時だけ）
   async forRole(role) {
+    if (this.pc?.on) { // PCとつないでいる時は、PCが頭脳。見つからない時だけ、端末にモデルがあればそれで答える
+      if (await this.pc.reach()) { const b = this.pc.brain(role); if (b) return b; if (!this.has('chat')) throw Object.assign(new Error('PCはつながっていますが、モデルがまだ入っていません。PCの画面で「ダウンロードして始める」を押してください。'), { pc: true }); }
+      else if (!this.has('chat')) throw Object.assign(new Error('PCが見つかりません。PCの電源が入っていて、ゼロのページが開いたままか確かめてください。'), { pc: true });
+    }
     if (this.over?.ready) return this.over; // オーバーモデル選択中は切り替えない
     const want = this.has(role) ? role : 'chat'; if (!this.has(want) && this.cur?.ready) return this.cur;
     if (!this.has(want)) return null;
@@ -48,6 +52,7 @@ export class Brains {
     catch (e) { if (want !== 'chat') { if (!this.plan[want].cpu) M.note(this.plan[want].id, this.plan[want].vram, 'load'); this.plan[want] = null; return this.has('chat') ? this.swap(this.plan.chat, 'chat') : null; } throw e; }
   }
   async *run(brain, req) {
+    if (brain.kind === 'pc') { M.log('PCへ依頼'); try { yield* brain.generate(req); M.log(`PCの回答おわり ${brain.stats?.n || 0}語 ${(brain.stats?.tps || 0).toFixed(1)}語/秒`); } catch (e) { M.log(`PCの回答でエラー：${e.message}`); throw e; } return; }
     M.guard.start({ id: brain.id, vram: brain.model?.vram || 0, cpu: brain.kind === 'cpu' }, brain.kind === 'over' ? 'over' : 'gen', brain.ctx); M.log(`回答開始 ${brain.id}`); let first = false;
     try { for await (const t of brain.generate(req)) { if (!first) { first = true; M.log('最初の文字が出た'); } yield t; } const z = brain.stats; if (z) M.log(`回答おわり ${z.n}語 ${(z.tps || 0).toFixed(1)}語/秒 出だし${(z.ttft || 0).toFixed(1)}秒 文脈${z.prompt ?? '?'}（新規${z.fresh ?? '?'}）`); if (brain.kind === 'cpu' && z?.n > 8) M.ls.set('cpuTps', { tps: z.tps, ttft: z.ttft, fresh: z.fresh, threads: brain.info?.threads }); if (brain.kind === 'phone' && z?.n > 8 && z.tps < 4 && !M.ls.get('slow', {})[brain.id]) { M.ls.set('slow', { ...M.ls.get('slow', {}), [brain.id]: 1 }); this.on({ s: 'ready', model: brain.label, role: this.role, slow: brain.label }); }
       if (brain.kind === 'cpu' && brain.role !== 'code' && z?.n > 8) { const up = M.cpuGood(this.cat, this.dev, z.tps, brain.id); if (up) this.on({ s: 'ready', model: brain.label, role: this.role, up: up.label }); } if (brain.kind === 'phone' && brain.stats?.n > 8) M.success(brain.stats.tps); }

@@ -45,7 +45,7 @@ export function runBoot(info, skip) {
     if (r.gpu) { say(`gpu: ${[d.vendor, d.arch].filter(Boolean).join(' / ') || 'adapter'}${d.f16 ? ', shader-f16' : ''}`); say(`gpu: maxBufferSize ${size(d.maxBuffer || 0)}`); say(`memory budget: ${Math.round(d.budget || 0)} MB (est. ${d.ram} GB)`); }
     say(`model: ${r.model || 'none'}`); say(`context window: ${r.ctx || 2048} tokens`);
     let chats = 0; await task('mounting memory store (indexeddb)', async () => { r.facts = (await db.all('mem')).length; chats = (await db.all('chats')).length; }); say(`memory: ${r.facts || 0} facts, ${chats} chats, ${r.cassettes || 0} cassettes`); await nap(60);
-    for (const t of ['personality: JARVIS mode', 'network: ' + (navigator.onLine ? 'online' : 'offline') + ', local only', 'permissions: read-only default']) { say(t); await nap(35 + Math.random() * 70); }
+    for (const t of ['personality: JARVIS mode', 'network: ' + (navigator.onLine ? 'online' : 'offline') + (r.link ? `, ${r.link}` : ', local only'), 'permissions: read-only default']) { say(t); await nap(35 + Math.random() * 70); }
     line(''); cursor(`&gt; awaiting operator confirmation `); await nap(220); setTimeout(() => open()); const asked = performance.now(); let idle = 0;
 
     // y を待っている間に、流すコードを色分けしておく

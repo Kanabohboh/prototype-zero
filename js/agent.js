@@ -96,7 +96,7 @@ export class Agent {
 
     // 名前とできることは、小さいモデルだと作り話になるので、本当のことをコードが答える（名前を付けかえている時はモデルに任せる）
     const nm = !code && !files.length && text.length < 30 && text.trim(), named = nm && (await st.soul()).some(s => /名前|名乗|呼/.test(s.text));
-    if (nm && !named && /^((あなた|君|きみ|お前|おまえ|ゼロ|キミ)(の名前|(は|って)(誰|だれ|何者|なに|何(なの|ですか|[？?]|$)))|(誰|だれ|何者)(なの|ですか|だ)?[？?]*$|お?名前(は|って|を教えて|なに|何).{0,5}$|自己紹介)/.test(nm)) return say('ゼロです。この端末の中だけで動いているAIです。話した内容は外へ送りません。');
+    if (nm && !named && /^((あなた|君|きみ|お前|おまえ|ゼロ|キミ)(の名前|(は|って)(誰|だれ|何者|なに|何(なの|ですか|[？?]|$)))|(誰|だれ|何者)(なの|ですか|だ)?[？?]*$|お?名前(は|って|を教えて|なに|何).{0,5}$|自己紹介)/.test(nm)) return say(this.b.pc?.on ? 'ゼロです。今は、つないだPCの中のモデルで考えています。スマホとPCの間は暗号化して送り、ほかの会社のAIには送りません。' : 'ゼロです。この端末の中だけで動いているAIです。話した内容は外へ送りません。');
     if (nm && /^((あなた|君|きみ|お前|おまえ|ゼロ|キミ|ここ|これ)(は|って|なら|で|に)?、?)?(何|なに)(が|を|か)?(できる|出来る|してくれる|頼める)/.test(nm)) return say('正確にできるのは、計算・割合・単位の変換・日付の計算・タイマー、言われたことを覚えて思い出すこと、ファイルの置き換えや編集、カセットに入っているアプリやコードを出すことです。\n\n雑談や質問にも答えますが、中のモデルが小さいので、事実は間違えることがあります。');
 
     // 5. ファイルの編集
@@ -127,9 +127,12 @@ export class Agent {
     if (shareOnly && !extra) extra = 'ユーザーは話を共有しているだけ。作業や提案に変えず、相手の言葉を拾って1〜2文で反応する。質問するなら1つまで。';
     if (code && !extra) extra = 'コードの答え方：まず結論を1文。次に動くコードを ```言語名 で1つ。最後に使い方か注意を1〜2行。資料に近いコードがあればそれを元にする。';
     const fileRefs = await this.fileParts(files.length ? files : /(ファイル|この|さっき|その)/.test(text) ? chatFiles.slice(-2) : [], text);
-    const brain = await this.b.forRole(brainRole).catch(e => { msg.notes.push('モデルを読み込めませんでした：' + clip(e.message, 120)); return null; });
+    let pcErr = ''; if (this.b.pc?.on && this.b.pc.state !== 'ok') { msg.status = 'PCを探しています'; up(); }
+    const brain = await this.b.forRole(brainRole).catch(e => { if (e.pc) pcErr = e.message; else msg.notes.push('モデルを読み込めませんでした：' + clip(e.message, 120)); return null; });
+    delete msg.status; if (pcErr && !refs[0]) return say((msg.lead ? msg.lead + '\n\n' : '') + pcErr + '\n\n計算・日付・タイマー・記憶・ファイルの置き換えは、このまま使えます。');
+    if (brain && this.b.pc?.on && brain.kind !== 'pc') msg.notes.push('PCが見つからないので、この端末のモデルで答えています。');
     if (!brain) { const best = refs[0]; if (best) { msg.refs = refs.map(r => ({ lib: r.lib, name: r.libName, h: r.h, n: r.n })); return say(`頭脳（モデル）がまだ入っていないので、カセットの該当する所をそのまま出します。\n\n**${best.h}**\n\n${best.text}`); } return say((msg.lead ? msg.lead + '\n\n' : '') + '頭脳（モデル）がまだ読み込まれていないので、自由な会話はまだできません。計算・日付・単位変換・タイマー・記憶・ファイルの置き換え編集は今でも使えます。モデルは設定から選べます。'); }
-    if (code && brain.role !== 'code' && brain.kind !== 'over') msg.notes.push('コード用モデルが端末に入っていないので、会話用モデルとカセットで答えています。');
+    if (code && brain.role !== 'code' && brain.kind !== 'over') msg.notes.push((brain.kind === 'pc' ? 'PCに' : '端末に') + 'コード用モデルが入っていないので、会話用モデルとカセットで答えています。');
     const lite = liteOf(brain); if (lite && shareOnly) extra = ''; // 小さい頭脳は細かい指示文をそのまま言い返しやすいので、渡さない
     if (lite && !code && /^この件の資料/.test(extra)) extra = ''; if (lite && code) extra = '動くコードを、省略せずに1つ書いてください。';
     const out = lite === 'over' ? 256 : lite === 'cpu' ? (code ? 640 : 340) : code ? (brain.ctx >= 4096 ? 1500 : 800) : brain.ctx >= 4096 ? 700 : 420;
@@ -151,7 +154,7 @@ export class Agent {
     const lead = msg.lead ? msg.lead + '\n\n' : ''; let raw = '', last = 0, seen = 60, echo = false; msg.model = brain.label; msg.kind = brain.kind; msg.live = true; up();
     const ac = new AbortController(); req.signal?.addEventListener('abort', () => ac.abort()); if (req.signal?.aborted) ac.abort();
     try {
-      for await (const t of this.b.run(brain, { ...req, signal: ac.signal, onRead: p => { msg.status = `読んでいます ${Math.round(p * 100)}%`; up(); } })) {
+      for await (const t of this.b.run(brain, { ...req, signal: ac.signal, onState: t => { msg.status = t; up(); }, onRead: p => { msg.status = `読んでいます ${Math.round(p * 100)}%`; up(); } })) {
         delete msg.status;
         raw += t; const cut = trimLoop(raw); if (cut > 0) { raw = raw.slice(0, cut); msg.notes.push('同じ言葉の繰り返しになったので、途中で止めました。'); ac.abort(); msg.text = lead + head + clean(raw); break; }
         if (rules && raw.length >= seen) { seen = raw.length + 40; if (echoes(clean(raw), rules, user)) { ac.abort(); echo = true; break; } }

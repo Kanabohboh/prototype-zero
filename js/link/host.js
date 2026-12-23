@@ -1,0 +1,51 @@
+// PC側：スマホから届いた文脈を、このページで動いているモデルに読ませて、答えを返す係。
+// 受け取った文は、答え終わって数分で捨てる。保存も記録もしない。できるのは「文を作る」ことだけで、PCのファイルや操作には触れない。
+import * as db from '../db.js'; import * as M from '../models.js'; import { Mesh, Channel, fromQR, newPair, pubOf, agree, rand, rid, b64 } from './wire.js';
+const EP = rid(); // このページを開いている間だけの合い言葉。前の伝言を流し直されても受け付けない
+export class Host {
+  constructor({ brains, busy, onChange, onNew }) { Object.assign(this, { brains, busy, onChange: onChange || (() => {}), onNew }); this.devs = []; this.jobs = new Map(); this.chain = Promise.resolve(); this.serving = null; }
+  async start() { this.devs = await db.kget('linkDevices', []); if (this.devs.length) this.listen(); return this.devs.length; }
+  listen() { this.mesh ??= new Mesh(undefined, () => this.onChange()); for (const d of this.devs) this.attach(d); }
+  attach(d) { d.ch ??= new Channel(this.mesh, d, 'b', m => this.got(d, m).catch(e => M.log(`スマホからの依頼でエラー：${e.message}`))); }
+  save() { return db.kset('linkDevices', this.devs.map(({ id, name, key, topic, at }) => ({ id, name, key, topic, at }))); }
+  get up() { return this.mesh?.up || 0; }
+  info() { const P = this.brains.plan, one = r => { const m = P[r]; return m && this.brains.has(r) ? { label: m.label, rank: m.rank, ctx: m.cpu ? m.ctx : P.ctx || 2048, cpu: !!m.cpu } : null; }; return { chat: one('chat'), code: one('code') }; }
+
+  // QRを出す。中身は1回だけ使える秘密で、10分で切れる
+  async pair() {
+    this.endPair(); this.mesh ??= new Mesh(undefined, () => this.onChange()); const s = rand(32), me = await newPair(), q = this.q = { s, me, until: Date.now() + 600000 };
+    q.ch = new Channel(this.mesh, await fromQR(s), 'b', async m => {
+      if (this.q !== q || m.op !== 'pair' || Date.now() > q.until || typeof m.pub !== 'string') return; if (q.pub && q.pub !== m.pub) return; // 最初に読んだ1台だけ
+      if (!q.pub) { q.pub = m.pub; const k = await agree(me, m.pub, s); q.dev = { id: rid(), name: String(m.name || 'スマホ').slice(0, 30), ...k, at: Date.now() }; this.attach(q.dev); }
+      q.ch.send({ op: 'ok', pub: await pubOf(me), id: q.dev?.id }, true);
+    }); this.onChange(); return b64(s);
+  }
+  endPair() { if (this.q) { this.q.ch?.close(); if (this.q.dev && !this.devs.includes(this.q.dev)) this.q.dev.ch.close(); } this.q = null; }
+  async remove(d) { await d.ch?.send({ op: 'gone' }, true); d.ch?.close(); this.devs = this.devs.filter(x => x !== d); await this.save(); this.onChange(); }
+
+  async got(d, m) {
+    if (this.q?.dev === d) { const q = this.q; this.q = null; d.at = Date.now(); this.devs.push(d); q.ch.close(); await this.save(); navigator.storage?.persist?.().catch(() => {}); M.log('スマホとつながった'); this.onNew?.(d); } // 新しい鍵で声が届いて、初めて登録する
+    const live = Date.now() - (d.seen || 0) < 90000; d.seen = Date.now(); if (!live) this.onChange();
+    const here = () => d.ch.send({ op: 'here', ep: EP, info: this.info(), busy: !!this.serving || this.busy() });
+    if (m.op === 'hi') return here(); if (m.op === 'bye') { d.ch.close(); this.devs = this.devs.filter(x => x !== d); await this.save(); return this.onChange(); }
+    const id = d.id + String(m.id), j = this.jobs.get(id);
+    if (m.op === 'stop') { if (j) { j.stop = true; j.ac.abort(); } return; }
+    if (m.op === 'from') return j ? this.replay(d, j, +m.at || 0) : d.ch.send({ op: 'lost', id: m.id, ep: EP });
+    if (m.op !== 'ask') return; if (m.ep !== EP) return here(); if (j) return d.ch.send({ op: 'acc', id: m.id });
+    const ms = m.messages; if (!Array.isArray(ms) || !ms.length || ms.length > 60 || !ms.every(x => ['system', 'user', 'assistant'].includes(x?.role) && typeof x.content === 'string') || ms.reduce((a, x) => a + x.content.length, 0) > 120000) return d.ch.send({ op: 'err', id: m.id, m: 'PCが受け取れない形の依頼でした' });
+    if ([...this.jobs.values()].filter(x => !x.end).length >= 4) return d.ch.send({ op: 'err', id: m.id, m: 'PCが混み合っています' });
+    const job = { id: m.id, text: '', sent: 0, ac: new AbortController(), req: { messages: ms.map(({ role, content }) => ({ role, content })), max: Math.min(2048, Math.max(1, m.max | 0 || 400)), temperature: Math.min(2, Math.max(0, +m.temperature || 0)), ...(m.schema && typeof m.schema === 'object' ? { schema: m.schema } : {}) }, role: ['chat', 'code', 'math'].includes(m.role) ? m.role : 'chat' };
+    this.jobs.set(id, job); d.ch.send({ op: 'acc', id: m.id }); this.chain = this.chain.then(() => this.work(d, job)).finally(() => setTimeout(() => this.jobs.delete(id), 300000));
+  }
+  replay(d, j, at) { if (at < j.text.length || !j.end) d.ch.send({ op: 't', id: j.id, at: Math.min(at, j.text.length), s: j.text.slice(at) }, true); if (j.end) d.ch.send(j.end, true); }
+  async work(d, j) {
+    const flush = () => { if (j.text.length > j.sent) { d.ch.send({ op: 't', id: j.id, at: j.sent, s: j.text.slice(j.sent) }); j.sent = j.text.length; } };
+    try {
+      while (this.busy() && !j.stop) await new Promise(r => setTimeout(r, 300)); if (j.stop) return; this.serving = d; this.onChange(); // PCで人が使っている間は待つ
+      const b = await this.brains.forRole(j.role); if (!b) throw new Error('PCにモデルがまだ入っていません。PCの画面でダウンロードしてください'); let last = 0;
+      for await (const t of this.brains.run(b, { ...j.req, signal: j.ac.signal })) { j.text += t; const now = performance.now(); if (now - last > 180) { last = now; flush(); } if (j.stop) break; }
+      flush(); const z = b.stats || {}; j.end = { op: 'end', id: j.id, len: j.text.length, label: b.label, stats: { n: z.n, tps: z.tps, ttft: z.ttft, reason: z.reason } };
+    } catch (e) { flush(); j.end = { op: 'err', id: j.id, m: String(e.message || e).slice(0, 200) }; }
+    finally { j.req = null; this.serving = null; if (j.end) d.ch.send(j.end); this.onChange(); }
+  }
+}

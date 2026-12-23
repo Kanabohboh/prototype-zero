@@ -1,5 +1,5 @@
 import * as db from './db.js'; import * as lib from './library.js'; import * as cas from './cassette.js'; import * as st from './stores.js'; import * as F from './files.js'; import * as M from './models.js';
-import { app, brains, agent, diag, copyDiag, paintState, replan, layout, closeDrawer, openChat, importChat, voiceOk, paintMic } from './main.js'; import { $, el, toast, confirmBox, svg } from './dom.js'; import { esc, clip } from './text.js';
+import { app, brains, agent, host, pc, pairWith, awake, diag, copyDiag, paintState, replan, layout, closeDrawer, openChat, importChat, voiceOk, paintMic } from './main.js'; import { $, el, toast, confirmBox, svg } from './dom.js'; import { esc, clip } from './text.js';
 export const S = {}; const sheet = $('#sheet'), body = $('#sBody'); let stack = [];
 const show = () => { const [t, f] = stack[stack.length - 1]; $('#sTitle').textContent = t; body.replaceChildren(); body.onclick = null; body.scrollTop = 0; $('#sBack').style.visibility = stack.length > 1 ? '' : 'hidden'; f(body); };
 export function openSheet(t, f) { stack = [[t, f]]; show(); sheet.inert = false; sheet.classList.add('on'); }
@@ -15,8 +15,8 @@ const h3 = t => el(`<h3>${esc(t)}</h3>`), p = t => el(`<p>${esc(t)}</p>`), row =
 const mb = n => n > 1e6 ? (n / 1e6).toFixed(1) + 'M文字' : Math.max(1, Math.round(n / 1000)) + 'K文字';
 
 export function openSettings(page) {
-  openSheet('設定', b => { for (const [k, t, s] of [['model', 'モデル', '頭脳の選択・切り替え・実測の速さ'], ['cassette', 'カセット', '差す・外す・書き出す・作る'], ['mem', '蓄え', 'ソウル・メモリー・スタディ・プロジェクト・ストレージ'], ['general', '一般', '検索・声・保存容量・書き出しと読み込み'], ['future', 'これから', 'PC連携・友達連携（今は使えません）']]) { const x = li(t, s); x.onclick = () => pushSheet(t, P[k]); b.append(x); } });
-  if (page) pushSheet({ model: 'モデル', cassette: 'カセット', mem: '蓄え' }[page], P[page]);
+  openSheet('設定', b => { for (const [k, t, s] of [['model', 'モデル', '頭脳の選択・切り替え・実測の速さ'], ['link', app.dev.mobile ? 'PCとつなぐ' : 'スマホとつなぐ', app.dev.mobile ? 'PCのモデルをゼロの頭脳にする' : 'このPCをスマホのゼロの頭脳にする'], ['cassette', 'カセット', '差す・外す・書き出す・作る'], ['mem', '蓄え', 'ソウル・メモリー・スタディ・プロジェクト・ストレージ'], ['general', '一般', '検索・声・保存容量・書き出しと読み込み'], ['future', 'これから', '友達連携（今は使えません）']]) { const x = li(t, s); x.onclick = () => pushSheet(t, P[k]); b.append(x); } });
+  if (page) pushSheet({ model: 'モデル', cassette: 'カセット', mem: '蓄え', link: app.dev.mobile ? 'PCとつなぐ' : 'スマホとつなぐ' }[page], P[page]);
 }
 const P = {
   async model(b) {
@@ -49,6 +49,7 @@ const P = {
     const o = el('<div></div>'); b.append(o); try { (await import('./over.js')).panel(o, { app, brains, li, h3, p, row, btn, save, show, toast, confirmBox, closeSheet }); } catch (e) { console.warn(e); }
     b.append(p(`WebLLM ${app.cat?.webllm || ''}`));
   },
+  async link(b) { const { hostPage, phonePage } = await import('./link/view.js'); (app.dev.mobile ? phonePage : hostPage)(b, { app, host, pc, pairWith, awake, brains, li, sw, h3, p, row, btn, save, show, toast, confirmBox, closeSheet, el, svg }); },
   async cassette(b) {
     const base = await cas.base(), cs = await cas.list(), code = cs.find(c => c.bundled === 'code');
     b.append(h3('差しているカセット'));
@@ -70,7 +71,7 @@ const P = {
     const e = await navigator.storage?.estimate?.().catch(() => null), per = await navigator.storage?.persisted?.().catch(() => false); b.append(h3('保存容量'), p(`${e ? `使用中 約${(e.usage / 1e9).toFixed(2)}GB` : '使用量を調べられません'}${per ? '／消えにくい保存：有効' : '／消えにくい保存：未許可（ホーム画面に追加すると残りやすくなります）'}`));
     b.append(h3('書き出し・読み込み'), row(btn('蓄えとチャットを書き出す', async () => { const j = { app: 'prototype-zero', type: 'all', v: 1, mem: await st.all(), chats: await db.all('chats'), msgs: await db.all('msgs'), files: await db.all('files') }; F.download(`zero-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(j)); }), btn('読み込む', () => pick('.json,application/json', async f => { try { const j = JSON.parse(await f.text()); if (j.app !== 'prototype-zero') throw new Error('ゼロの書き出しファイルではありません'); if (j.type === 'chat') { closeSheet(); return openChat(await importChat(j)); } for (const i of j.mem || []) await st.add(i.text, { kind: i.kind, title: i.key, src: i.src, ref: i.ref, wrong: i.wrong }); for (const c of j.chats || []) await db.put('chats', c); await db.putMany('msgs', j.msgs || []); for (const x of j.files || []) { await db.put('files', x); await F.index(x); } toast('読み込みました'); show(); } catch (e2) { toast(clip(e2.message, 80)); } }))), p('書き出したファイルには、あなたのことが書かれています。渡す相手に気をつけてください。'));
   },
-  future(b) { b.append(h3('PC連携（将来対応。今は使えません）'), p('自分のPCで動く大きいモデルを、外出先からでもゼロの頭脳にする計画です。顔・カセット・蓄えはスマホ側のまま、頭脳だけを替えます。今は設計だけがあり、つなぐ機能は入っていません。'), h3('友達連携（将来案。今は使えません）'), p('許可した友達のスマホと直接つないで、答えを見比べたり、作業を分け合ったりする案です。'), h3('今はできないこと'), p('画像や動画を作ること、画像の中身を見ること、アカウントでの同期、Wikipedia以外のWeb検索はできません。')); },
+  future(b) { b.append(h3('友達連携（将来案。今は使えません）'), p('許可した友達のスマホと直接つないで、答えを見比べたり、作業を分け合ったりする案です。'), h3('今はできないこと'), p('画像や動画を作ること、画像の中身を見ること、アカウントでの同期、Wikipedia以外のWeb検索はできません。')); },
 };
 async function kind(b, k) {
   const items = (await st.all()).filter(i => i.kind === k), ta = el('<textarea class="field" rows="2" placeholder="書き足す"></textarea>'); b.append(ta, row(btn('追加', async () => { if (ta.value.trim()) { await st.add(ta.value, { kind: k, src: 'user' }); show(); } }, 'go'))); if (!items.length) b.append(p('まだ何もありません。'));

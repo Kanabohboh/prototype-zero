@@ -119,3 +119,12 @@ i.k,i.s,i.n,i.c,i.f,i.add,i.del{font-style:normal}i.k{color:#c084fc}i.s{color:#8
 .dlg{position:absolute;inset:0;background:#000b;z-index:20;display:grid;place-items:center;padding:24px}.dlg>div{background:var(--s2);border-radius:20px;padding:20px;max-width:400px;width:100%;overflow-wrap:anywhere}.dlg p{margin:0 0 16px;font-size:15px;white-space:pre-wrap}.dlg .row{justify-content:flex-end}
 @media (prefers-reduced-motion:reduce){#drawer,#sheet,#shade,#toast{transition:none}}
 @media (min-width:900px){#sheet{left:auto;width:520px;border-left:1px solid var(--line);transform:translateX(102%)}}
+.qr{display:block;width:min(100%,320px);height:auto;margin:12px auto;border-radius:12px;image-rendering:pixelated}
+.cam{display:block;width:100%;max-height:52vh;object-fit:cover;border-radius:14px;background:#000}
+
+/* 待ち受け画面（js/saver.js） */
+body.saver{background:#000;cursor:none}
+body.saver>*:not(#avatarWrap){visibility:hidden!important;pointer-events:none}
+body.saver *{cursor:none!important}
+body.saver #avatarWrap{top:50%;left:50%;width:min(140vw,218vh);height:min(140vw,218vh);z-index:99;opacity:1;transition:width 1.6s ease,height 1.6s ease,top 1.6s ease;animation:drift 240s linear infinite}
+@keyframes drift{0%,100%{margin:0}25%{margin:1.2vh 0 0 1.6vh}50%{margin:0 0 0 -1.6vh}75%{margin:-1.2vh 0 0 1vh}} /* 焼き付きを防ぐため、気づかないほどゆっくり動かす */
