@@ -19,7 +19,10 @@ const CPU = {
   code: [{ id: 'cpu-qwen2.5-coder-0.5b', label: 'Qwen2.5 Coder 0.5B', rank: 30, gb: 0.28, mem: 350, ram: 0, ctx: 2048, tie: true, size: 428730240, url: HF + 'Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q4_0.gguf', note: '' }],
   math: [],
 };
-const cpuRows = role => (globalThis.__cpuModels || CPU)[role].map(m => ({ ...m, role, cpu: true, vram: m.mem }));
+// 自分で入れたモデル（GGUF）。一覧だけをここに持ち、中身は端末の保存領域に置く
+export const mine = () => { try { return JSON.parse(localStorage.getItem('zero.mine')) || []; } catch { return []; } };
+export function setMine(rows) { localStorage.setItem('zero.mine', JSON.stringify(rows)); if (cat) cat.cpu.chat = cpuRows('chat'); }
+const cpuRows = role => [...(globalThis.__cpuModels || CPU)[role], ...(role === 'chat' ? mine() : [])].map(m => ({ ...m, role, cpu: true, vram: m.mem }));
 export const rows = (c, role, engine) => engine === 'cpu' ? c.cpu[role] : c[role];
 let cat;
 export async function catalog(f16 = true, list) {
@@ -47,7 +50,9 @@ export async function probe() {
     else if (!out.mobile) { out.ram = 8; }
   } catch (e) { out.err = String(e?.message || e); }
   // パソコンの内蔵GPUは、メモリに載っても遅すぎて使えないことが多い。NVIDIAとApple以外は2B級から始め、速ければ上げる
-  const strong = /nvidia|apple/i.test(out.vendor || ''); out.budget = !out.gpu ? 0 : Math.round(out.mobile ? out.ram * 1024 * 0.275 : strong ? out.ram * 1024 * 0.45 : Math.max(2400, out.ram * 1024 * 0.16));
+  // NVIDIAでも、専用メモリの量は教えてもらえない。世代で見当をつける（古い世代は2〜4GBの品が多い。Quadro P1000は4GB）
+  const v = out.vendor || '', a2 = out.arch || '', pcMB = /apple/i.test(v) ? out.ram * 1024 * 0.45 : /nvidia/i.test(v) ? (/ampere|lovelace|blackwell|rubin/i.test(a2) ? 5200 : /turing|volta/i.test(a2) ? 3900 : 2700) : Math.max(2400, out.ram * 1024 * 0.16);
+  out.budget = !out.gpu ? 0 : Math.round(out.mobile ? out.ram * 1024 * 0.275 : pcMB);
   return out;
 }
 
@@ -71,7 +76,7 @@ export function note(id, vram, phase, ctx) {
   t.cap = Math.min(t.cap ?? Infinity, vram - 1); t.bad = { ...(t.bad || {}), [id]: Date.now() }; ls.set('tune', t); return { id, action: 'down' };
 }
 // 軽量エンジンが落ちた時：大きいモデルなら一番軽いものへ、もう一番軽ければ「並列をやめる→文脈を短く→重みの半分は保存領域から読む」の順に軽くする
-export function cpuNote(id) { const t = ls.get('tune', {}), base = [CPU.chat[0].id, CPU.code[0].id].includes(id) || !CPU.chat.some(m => m.id === id); if (base) t.cpuLv = Math.min(3, (t.cpuLv || 0) + 1); else t.cpuBad = { ...(t.cpuBad || {}), [id]: 1 }; ls.set('tune', t); return { id, action: 'cpu', lv: t.cpuLv || 0 }; }
+export function cpuNote(id) { const t = ls.get('tune', {}), base = [CPU.chat[0].id, CPU.code[0].id].includes(id) || (!CPU.chat.some(m => m.id === id) && !mine().some(m => m.id === id)); if (base) t.cpuLv = Math.min(3, (t.cpuLv || 0) + 1); else t.cpuBad = { ...(t.cpuBad || {}), [id]: 1 }; ls.set('tune', t); return { id, action: 'cpu', lv: t.cpuLv || 0 }; }
 export function cpuOpts(m, dev) {
   const lv = ls.get('tune', {}).cpuLv || 0, c = dev.cores || 2; // 速い芯は2つ、残りは省電力という作りが多いので、増やしすぎない
   return { kind: 'cpu', lv, threads: lv >= 1 ? 1 : c >= 6 ? 4 : c >= 4 ? 3 : c, ctx: lv >= 2 ? 1024 : m.ctx, pinMB: lv >= 3 ? m.gb * 480 : m.gb * 2000 + 500 };
@@ -96,9 +101,9 @@ export function engine(dev, prefs = {}) {
 }
 // 自動で選んだものがまだ端末に無くて、別の動くモデルが手元にあるなら、そちらを使う（勝手に大きいダウンロードを始めない）
 const own = (auto, rows) => auto && !downloaded().includes(auto.id) && [...rows].filter(m => downloaded().includes(m.id)).sort((a, b) => b.rank - a.rank)[0] || auto;
-export function cpuAuto(c, dev) { const t = ls.get('tune', {}), room = dev.ram * 1024 * 0.11 * (t.cpuUp ? 1.6 : 1); return [...c.cpu.chat].filter(m => !t.cpuBad?.[m.id] && m.mem <= room).sort((a, b) => b.rank - a.rank)[0] || c.cpu.chat[0]; }
+export function cpuAuto(c, dev) { const t = ls.get('tune', {}), room = dev.ram * 1024 * 0.11 * (t.cpuUp ? 1.6 : 1); return [...c.cpu.chat].filter(m => !m.mine && !t.cpuBad?.[m.id] && m.mem <= room).sort((a, b) => b.rank - a.rank)[0] || c.cpu.chat[0]; }
 export function planCpu(c, dev, prefs = {}) {
-  const bad = ls.get('tune', {}).cpuBad || {}, ok = m => m && !bad[m.id] && m.ram <= dev.ram, pref = c.cpu.chat.find(m => m.id === prefs.cpuChat), chat = ok(pref) ? pref : own(cpuAuto(c, dev), c.cpu.chat.filter(ok));
+  const bad = ls.get('tune', {}).cpuBad || {}, ok = m => m && !bad[m.id] && m.ram <= dev.ram, pref = c.cpu.chat.find(m => m.id === prefs.cpuChat), chat = ok(pref) ? pref : own(cpuAuto(c, dev), c.cpu.chat.filter(m => ok(m) && !m.mine));
   return { engine: 'cpu', chat: dev.cpu === false ? null : chat, code: prefs.cpuCode === 'none' || dev.cpu === false ? null : c.cpu.code[0], math: null, ctx: cpuOpts(chat, dev).ctx };
 }
 // 余裕をもって動き続けたら、一段かしこいモデルを候補にする（知らせるだけで、選ぶのは人）。新しく候補ができた時だけ true

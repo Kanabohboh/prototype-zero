@@ -1,6 +1,6 @@
 // PC側：スマホから届いた文脈を、このページで動いているモデルに読ませて、答えを返す係。
 // 受け取った文は、答え終わって数分で捨てる。保存も記録もしない。できるのは「文を作る」ことだけで、PCのファイルや操作には触れない。
-import * as db from '../db.js'; import * as M from '../models.js'; import { Mesh, Channel, fromQR, newPair, pubOf, agree, rand, rid, b64 } from './wire.js';
+import * as db from '../db.js'; import * as M from '../models.js'; import * as teach from '../teach.js'; import { Mesh, Channel, fromQR, newPair, pubOf, agree, rand, rid, b64 } from './wire.js';
 const EP = rid(); // このページを開いている間だけの合い言葉。前の伝言を流し直されても受け付けない
 export class Host {
   constructor({ brains, busy, onChange, onNew }) { Object.assign(this, { brains, busy, onChange: onChange || (() => {}), onNew }); this.devs = []; this.jobs = new Map(); this.chain = Promise.resolve(); this.serving = null; }
@@ -31,6 +31,7 @@ export class Host {
     const id = d.id + String(m.id), j = this.jobs.get(id);
     if (m.op === 'stop') { if (j) { j.stop = true; j.ac.abort(); } return; }
     if (m.op === 'from') return j ? this.replay(d, j, +m.at || 0) : d.ch.send({ op: 'lost', id: m.id, ep: EP });
+    if (m.op === 'teach') { if (m.ep !== EP) return here(); await teach.merge(m.list, d.name); this.onTeach?.(d); return d.ch.send({ op: 'took', id: m.id }); } // 本人が「PCへ送る」を押した時だけ届く。これだけはPCに残す
     if (m.op !== 'ask') return; if (m.ep !== EP) return here(); if (j) return d.ch.send({ op: 'acc', id: m.id });
     const ms = m.messages; if (!Array.isArray(ms) || !ms.length || ms.length > 60 || !ms.every(x => ['system', 'user', 'assistant'].includes(x?.role) && typeof x.content === 'string') || ms.reduce((a, x) => a + x.content.length, 0) > 120000) return d.ch.send({ op: 'err', id: m.id, m: 'PCが受け取れない形の依頼でした' });
     if ([...this.jobs.values()].filter(x => !x.end).length >= 4) return d.ch.send({ op: 'err', id: m.id, m: 'PCが混み合っています' });

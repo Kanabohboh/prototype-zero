@@ -31,6 +31,11 @@ export class Client {
   }
   async forget(byPC) { if (!byPC) await this.ch?.send({ op: 'bye' }, true); await sleep(200); this.ch?.close(); this.ch = this.pc = this.info = null; await db.kset('linkPC', null); this.mesh?.close(); this.mesh = null; this.set('none'); this.onGone?.(byPC); }
   async reach(ms = 8000) { if (this.state === 'ok' && Date.now() - (this.heard || 0) < 45000) return true; let t; const ok = await new Promise(r => { (this.waiters ??= []).push(r); this.hello(); const again = setInterval(() => this.hello(), 2500); t = setTimeout(() => r(false), ms); this.stopAgain = () => clearInterval(again); }); clearTimeout(t); this.stopAgain?.(); return ok; }
+  // 追加学習のお手本を、暗号化したままPCへ。中継所の1通の上限に収まるよう、小分けにして受け取りを確かめながら送る
+  async teach(items) {
+    if (!await this.reach()) throw new Error('PCが見つかりません'); let n = 0; const parts = [[]]; let size = 0; for (const x of items) { const s = JSON.stringify(x.messages).length; if (size + s > 30000 && parts.at(-1).length) { parts.push([]); size = 0; } parts.at(-1).push({ messages: x.messages }); size += s; }
+    for (const list of parts) { const id = rid(); let got = null; this.asks.set(id, m => { if (m.op === 'took') got = m; }); try { for (let i = 0; i < 24 && !got; i++) { if (i % 6 === 0) this.ch.send({ op: 'teach', id, ep: this.ep, list }, i > 0); await sleep(500); } } finally { this.asks.delete(id); } if (!got) throw new Error(`途中で返事がなくなりました（${n}件は届いています）`); n += list.length; } return n;
+  }
   brain(role) { const i = this.info?.[role] || this.info?.chat; return i ? new PcBrain(this, this.info[role] ? role : 'chat', i) : null; }
 }
 class PcBrain extends Brain {

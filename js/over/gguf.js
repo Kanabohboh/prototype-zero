@@ -1,7 +1,7 @@
 // GGUFの読み取りと、オーバーモデル用の並べ替え。重みは端末の保存領域（OPFS）に層ごとに置く。
-export const F32 = 0, F16 = 1, Q4_0 = 2, Q4_1 = 3, Q8_0 = 8, Q6_K = 14;
-const NAMES = { 0: 'F32', 1: 'F16', 2: 'Q4_0', 3: 'Q4_1', 8: 'Q8_0', 14: 'Q6_K' };
-export const rowBytes = (t, n) => t === F32 ? n * 4 : t === F16 ? n * 2 : t === Q4_0 ? n / 32 * 18 : t === Q4_1 ? n / 32 * 20 : t === Q8_0 ? n / 32 * 34 : t === Q6_K ? n / 256 * 210 : NaN;
+export const F32 = 0, F16 = 1, Q4_0 = 2, Q4_1 = 3, Q8_0 = 8, Q4_K = 12, Q5_K = 13, Q6_K = 14;
+const NAMES = { 0: 'F32', 1: 'F16', 2: 'Q4_0', 3: 'Q4_1', 8: 'Q8_0', 12: 'Q4_K', 13: 'Q5_K', 14: 'Q6_K', 10: 'Q2_K', 11: 'Q3_K', 30: 'BF16' };
+export const rowBytes = (t, n) => t === F32 ? n * 4 : t === F16 ? n * 2 : t === Q4_0 ? n / 32 * 18 : t === Q4_1 ? n / 32 * 20 : t === Q8_0 ? n / 32 * 34 : t === Q6_K ? n / 256 * 210 : t === Q4_K ? n / 256 * 144 : t === Q5_K ? n / 256 * 176 : t === 30 ? n * 2 : NaN;
 export class Short extends Error {}
 export function parse(buf) {
   const dv = new DataView(buf), td = new TextDecoder(); let p = 0; const need = n => { if (p + n > buf.byteLength) throw new Short(); };
@@ -35,6 +35,11 @@ export function toFloats(u8, type, n) {
   else if (type === F16) for (let i = 0; i < n; i++) o[i] = f16(dv.getUint16(i * 2, true));
   else if (type === Q4_1) for (let b = 0; b < n / 32; b++) { const p = b * 20, d = f16(dv.getUint16(p, true)), m = f16(dv.getUint16(p + 2, true)); for (let i = 0; i < 16; i++) { const v = u8[p + 4 + i]; o[b * 32 + i] = (v & 15) * d + m; o[b * 32 + 16 + i] = (v >> 4) * d + m; } }
   else if (type === Q6_K) for (let b = 0; b < n / 256; b++) { const p = b * 210, d = f16(dv.getUint16(p + 208, true)); for (let j = 0; j < 256; j += 128) for (let l = 0; l < 32; l++) { const lo = p + j / 128 * 64, hi = u8[p + 128 + j / 128 * 32 + l], s = k => d * dv.getInt8(p + 192 + (j + k * 32 + l >> 4)), a = u8[lo + l], c = u8[lo + 32 + l], base = b * 256 + j + l; o[base] = s(0) * ((a & 15 | (hi & 3) << 4) - 32); o[base + 32] = s(1) * ((c & 15 | (hi >> 2 & 3) << 4) - 32); o[base + 64] = s(2) * ((a >> 4 | (hi >> 4 & 3) << 4) - 32); o[base + 96] = s(3) * ((c >> 4 | (hi >> 6 & 3) << 4) - 32); } }
-  else throw new Error('対応していない形式です'); return o;
+  else if (type === 30) { const w = new Uint32Array(1), g = new Float32Array(w.buffer); for (let i = 0; i < n; i++) { w[0] = dv.getUint16(i * 2, true) << 16; o[i] = g[0]; } }
+  else if (type === Q4_K || type === Q5_K) { // 256個ごとに、32個×8組の倍率と下駄を6bitで持つ
+    const five = type === Q5_K, B = five ? 176 : 144, S = new Float32Array(8), M = new Float32Array(8);
+    for (let b = 0; b < n / 256; b++) { const p = b * B, d = f16(dv.getUint16(p, true)), m = f16(dv.getUint16(p + 2, true)), s = p + 4, qh = p + 16, q = five ? p + 48 : p + 16; for (let i = 0; i < 4; i++) { const x = u8[s + i], y = u8[s + 4 + i], z = u8[s + 8 + i]; S[i] = d * (x & 63); S[i + 4] = d * (z & 15 | x >> 6 << 4); M[i] = m * (y & 63); M[i + 4] = m * (z >> 4 | y >> 6 << 4); }
+      for (let g = 0; g < 4; g++) for (let i = 0; i < 32; i++) { const v = u8[q + g * 32 + i], h = five ? u8[qh + i] >> 2 * g : 0; o[b * 256 + g * 64 + i] = S[2 * g] * ((v & 15) + (h & 1) * 16) - M[2 * g]; o[b * 256 + g * 64 + 32 + i] = S[2 * g + 1] * ((v >> 4) + (h >> 1 & 1) * 16) - M[2 * g + 1]; } }
+  } else throw new Error('対応していない形式です'); return o;
 }
 export function toQ8(f) { const nb = f.length / 32, o = new Uint8Array(nb * 34), dv = new DataView(o.buffer); for (let b = 0; b < nb; b++) { let m = 0; for (let i = 0; i < 32; i++) m = Math.max(m, Math.abs(f[b * 32 + i])); const h = toF16(m / 127), d = f16(h), k = d ? 1 / d : 0; dv.setUint16(b * 34, h, true); for (let i = 0; i < 32; i++) dv.setInt8(b * 34 + 2 + i, Math.max(-127, Math.min(127, Math.round(f[b * 32 + i] * k)))); } return o; }

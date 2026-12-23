@@ -128,3 +128,7 @@ body.saver>*:not(#avatarWrap){visibility:hidden!important;pointer-events:none}
 body.saver *{cursor:none!important}
 body.saver #avatarWrap{top:50%;left:50%;width:min(140vw,218vh);height:min(140vw,218vh);z-index:99;opacity:1;transition:width 1.6s ease,height 1.6s ease,top 1.6s ease;animation:drift 240s linear infinite}
 @keyframes drift{0%,100%{margin:0}25%{margin:1.2vh 0 0 1.6vh}50%{margin:0 0 0 -1.6vh}75%{margin:-1.2vh 0 0 1vh}} /* 焼き付きを防ぐため、気づかないほどゆっくり動かす */
+
+.lb{display:block;margin:14px 0 6px;font-size:14px;color:var(--mid)}
+.steps{margin:8px 0;padding-left:1.4em;color:var(--mid);font-size:15px}.steps li{margin:6px 0}.steps b{color:var(--ink);font-weight:600}
+.tools .on{color:var(--ok)}

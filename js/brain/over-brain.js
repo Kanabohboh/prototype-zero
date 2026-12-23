@@ -2,7 +2,7 @@ import { Brain } from './brain.js';
 // CPUで動かす頭脳。kind 'cpu'＝軽量エンジン（重みを全部メモリに置く）／'over'＝オーバーモデル（保存領域から1層ずつ読む）
 export class OverBrain extends Brain {
   constructor(model, { ctx = 1536, pinMB = 0, onLayer, kind = 'over', threads = 1, onStage } = {}) { super({ id: model.id, label: model.label, kind, ctx }); Object.assign(this, { model, pinMB, onLayer, threads, onStage, seq: 0 }); }
-  spec() { const { id, url, size, tie } = this.model; return { id, url, size, tie }; }
+  spec() { const { id, url, size, tie, file } = this.model; return { id, url, size, tie, file }; }
   open(first, done, onProgress) {
     return new Promise((ok, ng) => {
       const w = this.w = new Worker(new URL('../over/over-worker.js', import.meta.url), { type: 'module' }); w.onerror = e => { e.preventDefault?.(); const x = new Error(e.message || '計算の作業が止まりました'); this.dead = true; ng(x); this.sink?.({ ev: 'error', message: x.message }); };
@@ -11,7 +11,7 @@ export class OverBrain extends Brain {
     });
   }
   async load(onProgress) { this.info = await this.open({ op: 'load', mode: this.kind, model: this.spec(), ctx: this.ctx, pinMB: this.pinMB, threads: this.threads }, 'ready', onProgress); this.ready = true; }
-  async fetch(onProgress) { try { await this.open({ op: 'fetch', model: this.spec() }, 'fetched', onProgress); } finally { this.w?.terminate(); this.w = null; } } // 端末に置くだけで、メモリには載せない
+  async fetch(onProgress) { try { return await this.open({ op: 'fetch', model: this.spec() }, 'fetched', onProgress); } finally { this.w?.terminate(); this.w = null; } } // 端末に置くだけで、メモリには載せない
   warm(messages) { if (this.ready && !this.sink) this.w.postMessage({ op: 'warm', messages, noThink: this.model.think }); }
   async *generate({ messages, max = 256, temperature, signal, onRead }) {
     const id = ++this.seq, q = []; let wake; const sink = this.sink = m => { if (m.id !== undefined && m.id !== id) return; q.push(m); wake?.(); }; const stop = () => this.w?.postMessage({ op: 'stop', id }); signal?.addEventListener('abort', stop); let over = false;

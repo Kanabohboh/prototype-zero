@@ -7,9 +7,10 @@ const hard = (m, x) => Object.assign(new Error(m), { hard: true, ...x });
 // 配布元から1本の流れで続けて受け取る（重みごとに頼み直すと、スマホの回線では待ち時間が積み重なる）。
 // 途中からの受け取り（Range）を断られる環境では、頭から受け取って要らない所を捨てる
 class Source {
-  constructor(url) { this.url = url; this.plain = false; this.rd = null; this.cur = null; this.at = 0; this.pos = 0; }
+  constructor(url, file) { this.file = file; this.url = url; this.plain = false; this.rd = null; this.cur = null; this.at = 0; this.pos = 0; }
   close() { this.ac?.abort(); this.ac = this.rd = this.cur = null; }
-  async get(h, from) { const ac = new AbortController(), r = await fetch(this.url, { headers: h, cache: 'no-store', signal: ac.signal }); if (!r.ok) { ac.abort(); throw Object.assign(new Error(`配布元の返事が HTTP ${r.status} でした`), { hard: r.status < 500 && r.status !== 429, status: r.status }); } this.ac = ac; this.rd = r.body.getReader(); this.cur = null; this.pos = r.status === 206 ? from : 0; }
+  async get(h, from) { if (this.file) { this.rd = this.file.slice(from).stream().getReader(); this.cur = null; this.pos = from; return; } // 自分で選んだファイルから
+    const ac = new AbortController(), r = await fetch(this.url, { headers: h, cache: 'no-store', signal: ac.signal }); if (!r.ok) { ac.abort(); throw Object.assign(new Error(`配布元の返事が HTTP ${r.status} でした`), { hard: r.status < 500 && r.status !== 429, status: r.status }); } this.ac = ac; this.rd = r.body.getReader(); this.cur = null; this.pos = r.status === 206 ? from : 0; }
   async open(from) { this.close(); if (from && !this.plain) try { return await this.get({ Range: `bytes=${from}-` }, from); } catch (e) { if (e.status) throw e; stage(`Rangeで受け取れず：${e.message}`); await this.get({}, 0); this.plain = true; return; } await this.get({}, 0); }
   async next() { const { done, value } = await this.rd.read(); if (stopped) throw hard('中止しました'); if (done) throw new Error('通信が途切れました'); this.cur = value; this.at = this.pos; this.pos += value.length; return value; }
   async take(want, max) { // 位置 want から、いま手元にある分だけ（最大 max バイト）返す
@@ -20,8 +21,8 @@ class Source {
   }
 }
 const again = async (s, e, n) => { s.close(); if (e.hard || n > 6) throw e; stage(`受け取り直し${n}：${e.message}`); await new Promise(r => setTimeout(r, 1000 * n)); };
-async function download({ id, url, size, tie }, d) {
-  const s = new Source(url); let meta = await d.get('meta.json');
+async function download({ id, url, size, tie, file }, d) {
+  const s = new Source(url, file); let meta = await d.get('meta.json');
   if (!meta) { // 頭の目次（語彙と重みの一覧）を読む
     stage('目次を受け取り中'); post({ ev: 'progress', p: 0, text: '目次を読んでいます' });
     for (let fails = 0; !meta;) try {
@@ -31,7 +32,7 @@ async function download({ id, url, size, tie }, d) {
     const e = await navigator.storage.estimate?.(); if (e?.quota && e.quota - e.usage < meta.total * 1.05) { s.close(); throw hard(`空き容量が足りません（あと約${Math.round(meta.total / 1e6)}MB必要です）`); }
     await d.put('meta.json', meta); stage(`目次OK 層${meta.cfg.L} 重み${Math.round(meta.total / 1e6)}MB`);
   }
-  let done = (await d.get('done.json'))?.n || 0; const jobs = meta.jobs; if (done >= jobs.length) { s.close(); return meta; }
+  let done = (await d.get('done.json'))?.n || 0; const jobs = meta.jobs; if (done >= jobs.length) { s.close(); return meta; } if (!url && !file) throw hard('自分で入れたモデルのファイルが、途中までしかありません。もう一度入れてください');
   const h = await d.file(), all = jobs.reduce((a, j) => a + j.size, 0); let got = jobs.slice(0, done).reduce((a, j) => a + j.size, 0), last = 0, since = 0, fails = 0;
   try {
     while (done < jobs.length) {
@@ -70,7 +71,7 @@ async function load(d) {
 const run = async d => {
   try {
     if (d.op === 'load') await load(d);
-    else if (d.op === 'fetch') { stopped = false; await download(d.model, await openStore(d.model.id, stage)); post({ ev: 'fetched' }); }
+    else if (d.op === 'fetch') { stopped = false; await download(d.model, await openStore(d.model.id, stage)); const m = await d.model && await (await openStore(d.model.id)).get('meta.json'); post({ ev: 'fetched', cfg: m.cfg, total: m.total }); }
     else if (d.op === 'warm') { hush = false; await eng?.warm(d.messages, d.noThink, () => hush); post({ ev: 'warmed', n: eng?.ids.length }); }
     else if (d.op === 'gen') { for await (const t of eng.generate({ ...d.req, stopped: () => cut >= d.id, onRead: p => post({ ev: 'read', id: d.id, p }) })) post({ ev: 'tok', id: d.id, t }); post({ ev: 'done', id: d.id, ...eng.stats }); }
     else if (d.op === 'delete') { await removeStore(d.id); post({ ev: 'deleted' }); }

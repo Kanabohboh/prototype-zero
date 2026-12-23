@@ -1,7 +1,7 @@
 // ゼロの考え方の流れ。決まった答えはコードが出し、モデルには「短い言葉にする」「小さく分けた作業」だけを頼む。
 import * as db from './db.js'; import * as lib from './library.js'; import * as cas from './cassette.js'; import * as st from './stores.js';
 import * as F from './files.js'; import { runTools, looksWordProblem, evaluate, fmt, normalizeNumbers } from './tools.js';
-import { wikiQuery, wikiSearch, firstSentences } from './wiki.js'; import { build, preface, echoes, same, greeting, CORE } from './context.js';
+import { wikiQuery, wikiSearch, firstSentences } from './wiki.js'; import * as teach from './teach.js'; import { build, systemOf, echoes, same, greeting, CORE } from './context.js';
 import { norm, uid, clip, estTokens, terms } from './text.js';
 
 const CODE_RE = /(コード|プログラム|関数|スクリプト|クラス|メソッド|アルゴリズム|デバッグ|リファクタ|コンパイル|バグ|例外|設計書|仕様書|スキーマ|正規表現|変数|配列|ループ|再帰|非同期|テストを書|実装|デザインパターン|設計パターン|フレームワーク|ライブラリ|html|css|javascript|typescript|\bjs\b|\bts\b|python|パイソン|\bphp\b|\bsql\b|\bgo言語|golang|\brust\b|\bjava\b|\bruby\b|\bc\+\+|\bc#|c言語|swift|kotlin|react|vue|node\.?js|\bgit\b|\bapi\b|docker|\bjson\b|syntaxerror|typeerror|referenceerror|undefined|nullpointer|traceback|segmentation fault|npm|webアプリ|サイトを作|アプリ(を|の)?(作|つく|開発)|ツールを作|ゲームを作|ページを作|(管理|記録|計算|タイマー|メモ|クイズ|カレンダー|家計簿).{0,8}アプリ)/i;
@@ -37,7 +37,9 @@ const trimLoop = s => { // 小さいモデルが同じ言葉を繰り返し始�
 export const clean = s => s.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/^\s*(ゼロ|アシスタント|assistant)\s*[:：]\s*/i, '').replace(/<\|[^|]*\|>/g, '').replace(/^\s+/, '');
 
 // 小さいモデルには、短い前置きだけを渡す（長いルールはそのまま言い返してしまう）
-const liteOf = b => b.kind === 'over' ? 'over' : b.kind === 'cpu' ? 'cpu' : b.model?.rank <= 72 ? 'small' : false;
+// 大きさで渡し方を変える：1B未満はごく短く、4Bまでは役割と答え方をふつうの文で、それより上は全部のルールを渡す
+const isCodeLib = l => l.bundled === 'code' || /コード|code/i.test(l.kind || ''); // 雑談の時に、コードの部品を資料として渡さない
+const tiny = b => b.model?.rank <= 42 || /(^|[^\d.])0\.\d+B|350M|135M/i.test(b.label || ''), liteOf = b => b.kind === 'over' ? 'over' : b.kind === 'cpu' ? (tiny(b) ? 'cpu' : 'mid') : tiny(b) ? 'small' : b.model?.rank <= 86 ? 'mid' : false;
 export class Agent {
   constructor({ brains, settings, onEvent }) { this.b = brains; this.set = settings; this.ev = onEvent || (() => {}); }
 
@@ -112,7 +114,7 @@ export class Agent {
     // 7. 資料集め
     let extra = '', refs = [], brainRole = code ? 'code' : 'chat';
     const [facts, soul, baseLib] = await Promise.all([st.recall(text, { k: 4, since: t0 }), st.soul(), cas.base()]);
-    if (act.length || (await cas.packs()).length) { refs = await cas.find(text, act, code ? 3 : 2); const top = refs[0]?.score || 0; refs = refs.filter(r => r.cover >= .3 && r.score > top * .45 && (r.score > 3 || r.cover >= .5)); refs = refs.filter(r => r.kind !== '完成品'); }
+    if (act.length || (await cas.packs()).length) { refs = await cas.find(text, code ? act : act.filter(a => !isCodeLib(a.lib)), code ? 3 : 2); const top = refs[0]?.score || 0; refs = refs.filter(r => r.cover >= .3 && r.score > top * .45 && (r.score > 3 || r.cover >= .5)); refs = refs.filter(r => r.kind !== '完成品'); }
     const wq = !code && !files.length ? wikiQuery(text) : null;
     const known = refs.some(r => r.cover >= .6) || facts.some(f => f.item.kind === 'study' && f.strong >= 1);
     if (wq && (wq.explicit || (!known && this.set.wikiAuto !== false))) {
@@ -135,12 +137,12 @@ export class Agent {
     if (code && brain.role !== 'code' && brain.kind !== 'over') msg.notes.push((brain.kind === 'pc' ? 'PCに' : '端末に') + 'コード用モデルが入っていないので、会話用モデルとカセットで答えています。');
     const lite = liteOf(brain); if (lite && shareOnly) extra = ''; // 小さい頭脳は細かい指示文をそのまま言い返しやすいので、渡さない
     if (lite && !code && /^この件の資料/.test(extra)) extra = ''; if (lite && code) extra = '動くコードを、省略せずに1つ書いてください。';
-    const out = lite === 'over' ? 256 : lite === 'cpu' ? (code ? 640 : 340) : code ? (brain.ctx >= 4096 ? 1500 : 800) : brain.ctx >= 4096 ? 700 : 420;
+    const out = lite === 'over' ? 256 : brain.kind === 'cpu' ? (code ? 640 : 340) : lite === 'mid' ? (code ? (brain.ctx >= 4096 ? 1500 : 800) : 420) : code ? (brain.ctx >= 4096 ? 1500 : 800) : brain.ctx >= 4096 ? 700 : 420;
     const all = lite ? (code ? refs : shareOnly ? [] : refs.filter(r => r.cover >= .6)) : // 小さいモデルには、よく合う資料だけ。雑談には付けない
       [...refs, ...baseRefs];
     // 前に出てしまった「指示文の言い返し」を会話の続きとして見せると、まねをして繰り返すので、その分は外す
     const rules = [CORE, baseLib?.always || '', ...act.map(a => a.always)].join('\n'), past = []; for (let i = 0; i < history.length; i++) { const a = history[i], b = history[i + 1]; if (a.role === 'user' && b?.role !== 'user' && b && (echoes(b.text, rules, a.text) || (lite && (b.text.replace(/[\s。！!？?]/g, '').length < 6 || past.some(p => p.role === 'assistant' && same(p.text, b.text)))))) { i++; continue; } past.push(a); }
-    const p = build({ ctx: brain.ctx, out, soul, base: baseLib?.always || '', cassette: cas.alwaysBlock(act), facts, refs: all, files: fileRefs, extra, history: past, user: text, code, lite });
+    const p = build({ ctx: brain.ctx, out, soul, base: baseLib?.always || '', cassette: cas.alwaysBlock(act), facts, refs: all, files: fileRefs, extra, history: past, user: text, code, lite, own: lite ? (await teach.all()).filter(x => x.messages.length === 2).map(x => x.messages.map(m => m.content)) : [] });
     msg.role2 = brainRole; msg.model = brain.label; msg.kind = brain.kind; msg.refs = p.used.filter(r => r.tag === '資料' && r.lib !== 'base').map(r => ({ lib: r.lib, name: r.libName, h: r.h, n: r.n })); msg.recalled = facts.length || undefined;
     const req = { messages: p.messages, max: shareOnly && brainRole === 'chat' ? 180 : out, temperature: code ? 0.25 : again ? 0.85 : lite ? 0.5 : 0.6, signal }, opt = code || /(ルール|指示|カセット|あなた|きみ|君|ゼロ)/.test(text) ? {} : { rules, user: text, prior: (lite ? history : []).slice(-6).map(m => m.text) };
     // 指示文をそのまま言い返し始めたら捨てて、前置きも前の会話も外して言い直す（2回まで。最後は出たものをそのまま見せる）。小さいモデルは、前の自分の返事や相手の言葉をそのまま写すこともある
@@ -170,7 +172,7 @@ export class Agent {
   }
 
   // 質問が来る前に、性格とルールの部分だけ先に計算しておく（CPUの頭脳だけ。いまの会話が続きならなにもしない）
-  async prewarm() { const b = this.b.over || this.b.cur; if (b?.kind !== 'cpu' || !b.ready) return; const [soul, act] = await Promise.all([st.soul(), cas.active()]); b.warm([{ role: 'system', content: preface({ soul, cassette: cas.alwaysBlock(act) }) }]); }
+  async prewarm() { const b = this.b.over || this.b.cur; if (b?.kind !== 'cpu' || !b.ready) return; const [soul, act] = await Promise.all([st.soul(), cas.active()]); b.warm([{ role: 'system', content: systemOf(liteOf(b), { soul, cassette: cas.alwaysBlock(act) }) }]); }
 
   async ask(role, messages, { max = 200, schema, signal, temperature = 0.1 } = {}) { // 小さく分けた内部作業
     const brain = await this.b.forRole(role).catch(() => null); if (!brain) return null; let s = '';
