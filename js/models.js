@@ -100,7 +100,9 @@ export function engine(dev, prefs = {}) {
   return dev.mobile ? (t.gpuOk ? 'gpu' : 'cpu') : (t.gpuBad || 0) >= 3 ? 'cpu' : 'gpu';
 }
 // 自動で選んだものがまだ端末に無くて、別の動くモデルが手元にあるなら、そちらを使う（勝手に大きいダウンロードを始めない）
-const own = (auto, rows) => auto && !downloaded().includes(auto.id) && [...rows].filter(m => downloaded().includes(m.id)).sort((a, b) => b.rank - a.rank)[0] || auto;
+// 見積もりより大きくても、この端末で実際に載って、落ちたことも遅すぎたことも無いものは使い続ける
+const proven = m => downloaded().includes(m.id) && !ls.get('tune', {}).bad?.[m.id] && !ls.get('slow', {})[m.id];
+const own = (auto, rows) => { const best = [...rows].filter(m => downloaded().includes(m.id)).sort((a, b) => b.rank - a.rank)[0]; return best && (!auto || best.rank > auto.rank || !downloaded().includes(auto.id)) ? best : auto; };
 export function cpuAuto(c, dev) { const t = ls.get('tune', {}), room = dev.ram * 1024 * 0.11 * (t.cpuUp ? 1.6 : 1); return [...c.cpu.chat].filter(m => !m.mine && !t.cpuBad?.[m.id] && m.mem <= room).sort((a, b) => b.rank - a.rank)[0] || c.cpu.chat[0]; }
 export function planCpu(c, dev, prefs = {}) {
   const bad = ls.get('tune', {}).cpuBad || {}, ok = m => m && !bad[m.id] && m.ram <= dev.ram, pref = c.cpu.chat.find(m => m.id === prefs.cpuChat), chat = ok(pref) ? pref : own(cpuAuto(c, dev), c.cpu.chat.filter(m => ok(m) && !m.mine));
@@ -110,7 +112,7 @@ export function planCpu(c, dev, prefs = {}) {
 export function cpuGood(c, dev, tps, id) { const t = ls.get('tune', {}); if (t.cpuUp || t.cpuLv) return null; t.cpuN = tps >= 12 ? (t.cpuN || 0) + 1 : 0; const now = cpuAuto(c, dev); if (t.cpuN >= 4) t.cpuUp = 1; ls.set('tune', t); if (!t.cpuUp) return null; const next = cpuAuto(c, dev); return next.rank > now.rank && next.id !== id ? next : null; }
 export function plan(c, dev, prefs = {}) {
   if (engine(dev, prefs) === 'cpu') return planCpu(c, dev, prefs);
-  const lim = limit(dev), chat = c.chat.find(m => m.id === prefs.chat) || own(recommend(c.chat, dev), c.chat.filter(m => m.vram <= lim));
+  const lim = limit(dev), chat = c.chat.find(m => m.id === prefs.chat) || own(recommend(c.chat, dev), c.chat.filter(m => m.vram <= lim || (!dev.mobile && proven(m))));
   // コード用は余裕を多めに取る（コードは長く書かせるので）。iPhone 15級では0.5B、強い端末では自動で上がる
   const code = prefs.code === 'none' ? null : c.code.find(m => m.id === prefs.code) || recommend(c.code, dev, 1.25);
   const math = prefs.math ? c.math.find(m => m.id === prefs.math && m.vram <= lim) || null : null;

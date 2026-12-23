@@ -55,6 +55,7 @@
 | `js/models.js` | 端末の見積もり、モデル選び、落ちた時の一段下げ |
 | `js/brain/` | 頭脳の差し替え口（`brain.js`）と、WebLLM・オーバーモデルの実装 |
 | `js/link/` | PCとスマホの連携（`wire.js` 通信と暗号、`host.js` PC側、`client.js` スマホ側、`view.js` 画面） |
+| `js/stores.js` の補足 | 覚える順番：決まった形 → 自分の話らしいもの → 答えた後にモデルが拾う。思い出す時は、保存した分のあとに過去の発言も探す |
 | `js/examples.js` | 会話のお手本 |
 | `js/teach.js` | 追加学習のお手本集め |
 | `js/saver.js` | PCの待ち受け画面 |

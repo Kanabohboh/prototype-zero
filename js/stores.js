@@ -10,13 +10,15 @@ const TOPICS = {
   食: '食べ ご飯 ごはん ランチ 昼食 夕飯 晩ご飯 晩ごはん 朝食 料理 レシピ 献立 外食 おやつ 飲み 好物 ラーメン カレー 寿司 パスタ うどん 蕎麦 焼肉 お肉 魚料理 野菜 甘い 辛い アレルギー ケーキ コーヒー 食事 食材 美味し おいし レストラン カフェ パクチー チョコ',
   音楽: '音楽 曲 歌 バンド ライブ アルバム ギター ピアノ 楽器 プレイリスト カラオケ', 映像: '映画 ドラマ アニメ 動画 監督 俳優', 本: '本 小説 漫画 マンガ 読書 作家', ゲーム: 'ゲーム rpg fps switch プレステ steam 攻略',
   運動: '運動 スポーツ サッカー 野球 バスケ テニス ジム 筋トレ ランニング 散歩 走る 登山', 旅行: '旅行 旅 観光 ホテル 温泉 飛行機 新幹線 キャンプ', 仕事: '仕事 会社 職場 上司 同僚 会議 転職 残業 バイト', 学校: '学校 大学 高校 授業 試験 テスト 受験 宿題 部活',
-  家族: '家族 妻 夫 子供 子ども 娘 息子 母 父 兄 弟 姉 妹 祖母 祖父', 動物: 'ペット 犬 猫 いぬ ねこ 飼って 散歩', 服: '服 ファッション 靴 着る コーデ 色', 健康: '体調 病院 薬 睡眠 眠い 寝る 疲れ アレルギー', 予定: '予定 約束 締切 締め切り 予約', 開発: 'コード プログラム アプリ 開発 実装 デザイン ui 画面 言語 フレームワーク javascript python css html ダーク テーマ', お金: 'お金 貯金 予算 家計 給料 節約 値段', 住まい: '住 引っ越し 部屋 家 家具 掃除 最寄り',
+  家族: '家族 妻 夫 子供 子ども 娘 息子 母 父 兄 弟 姉 妹 祖母 祖父', 動物: 'ペット 犬 猫 いぬ ねこ 飼って 散歩', 服: '服 ファッション 靴 着る コーデ 色', 健康: '体調 病院 薬 睡眠 眠い 寝る 疲れ アレルギー', 予定: '予定 約束 締切 締め切り 予約', 開発: 'プログラミング 言語 rust swift kotlin php ruby コード プログラム アプリ 開発 実装 デザイン ui 画面 言語 フレームワーク javascript python css html ダーク テーマ', お金: 'お金 貯金 予算 家計 給料 節約 値段', 住まい: '住 引っ越し 部屋 家 家具 掃除 最寄り',
 };
 const TOPIC_RE = Object.entries(TOPICS).map(([k, v]) => [k, new RegExp(v.split(' ').map(w => /^[a-z]+$/.test(w) ? `(?<![a-z])${w}(?![a-z])` : w).join('|'))]);
 export const topicsOf = t => { t = norm(t); return TOPIC_RE.filter(([, r]) => r.test(t)).map(x => x[0]); };
 
 const SELF = /(私|わたし|僕|ぼく|俺|おれ|自分|うち)/;
-export const isQuestion = t => /[?？]\s*$|(何|なに|なん|どう|どこ|いつ|誰|だれ|なぜ|どれ|どっち|いくら|いくつ)[^。]*(？|\?|か|の|っけ)?\s*$|(教えて|覚えてる|知ってる)(？|\?)?\s*$|(ですか|ますか|かな|だっけ|だった？)\s*$/.test(t.trim());
+// 「〜なんだよね」「なんか」の「なん」や、「〜かな」と言い切りを和らげる形は、質問ではない
+const ASKW = /(何|なに|なんで(?!も|す)|なん(?!だ(?!っけ|ろう|った)|です(?!か)|か|て|と|や|で(?!す))|どう(?!しても|せ|ぞ|も|にか|やら)|どこ(?!か)|いつ(?!も|か|の間|ま)|誰(?!か|も)|だれ(?!か|も)|なぜ|どれ(?!も|か)|どっち(?!も)|どちら(?!も)|どの|どんな|いくら(?!でも|か)|いくつ(?!か|も))/;
+export const isQuestion = t => { t = t.trim(); if (/[?？][!！]?$/.test(t)) return true; const last = t.split(/[。\n!！]/).filter(x => x.trim()).pop() || t; if (/(教えて|覚えてる|知ってる|ですか|ますか|だっけ|たっけ)\s*$/.test(last)) return true; return ASKW.test(last) && !/(よ|よね|ね|けど|けどさ|んだ|わ|さ)$/.test(last.trim()); };
 
 // どの蓄えに入れるか。迷ったらストレージ
 export function classify(t) {
@@ -32,11 +34,17 @@ export function classify(t) {
 // 「私の好きな食べ物はラーメン」→ 見出し「好きな食べ物」。同じ見出しは新しい方で上書きする
 export function keyOf(t) {
   const s = norm(t).replace(/^(ねえ|あのね|えっと|ちなみに|実は|そういえば)[、, ]*/, '');
-  let m = s.match(/^(?:私|わたし|僕|ぼく|俺|おれ|自分|うち)?の?([^はがを、。]{1,16}?)は(.+)$/);
+  let m = s.match(/^(?:(?:私|わたし|僕|ぼく|俺|おれ|自分|うち)(?:の|が|的に|にとって)?)?([^はがを、。]{1,16}?)は(.+)$/);
   if (m && !/^(私|わたし|僕|ぼく|俺|おれ|自分|今日|昨日|明日|これ|それ|あれ)$/.test(m[1])) return m[1].replace(/^(私|僕|俺|自分)の/, '').trim();
   if (m = s.match(/([^はがを、。\s]{1,20})が(大)?(好き|嫌い|苦手|得意)/)) return '';
   return '';
 }
+// 自分のことを話しているか。質問・頼みごと・その場かぎりの気分は除く
+const ASKING = /(作って|つくって|書いて|直して|調べて|教えて|見せて|出して|変えて|消して|まとめて|して(ほしい|ください|くれ|くれる|みて)?|お願い|頼む|頼みます)[。!！ねよ]*$/;
+const FLEETING = /(今日|昨日|さっき|今朝|今夜|いま|今、|今は|今から|ちょっと).{0,14}(疲れ|眠|ねむ|だる|暑|寒|痛|腹|暇|ひま|食べ|行って|見て|飲ん|寝|起き)|^(疲れ|眠|ねむ|だる|暑|寒|暇|ひま|お腹|腹減)|(したい|食べたい|寝たい|帰りたい)(な|なあ|なー|わ|よ|ね)*$/;
+const LASTING = /派(だ|な|です|かな|$)|(を|も|は)?(使って|つかって|通って|習って|勉強して|目指して|働いて|作って|続けて|集めて|やって|育てて|乗って)(る|いる|ます|います)|[0-9]+(歳|才)|(小学|中学|高校|大学|専門学校|社会人|学生|エンジニア|会社員|フリーランス|開発者)(生|だ|です|な|やって|$)|(飲め|食べられ|食べれ|でき|泳げ|読め)ない|(引っ越す|引っ越した|転職する|転職した|結婚|入学|卒業|買った|買う予定|買おうと)|(趣味|特技|夢|目標|推し|愛用|専門|担当|本名|あだ名)(は|が)|(一番|いちばん|よく|普段|ふだん|いつも|ずっと|基本).{0,16}(は|使う|使って|聴く|聞く|見る|やる|食べる|飲む|好き)|(好き|嫌い|苦手|得意)/;
+export const asksFor = t => ASKING.test(norm(t).trim());
+export const aboutSelf = t => { const s = norm(t).trim(); return s.length >= 5 && s.length <= 160 && !isQuestion(t) && !asksFor(t) && !FLEETING.test(s) && (LASTING.test(s) || /(私|わたし|僕|ぼく|俺|おれ|自分|うち)(が|は|の|も|って|的|にとって)/.test(s)); };
 const cache = { v: null };
 export async function all() { return cache.v ??= (await db.all('mem')).sort((a, b) => b.at - a.at); }
 const drop = () => { cache.v = null; };
@@ -60,7 +68,7 @@ export async function put(item) { item.at = Date.now(); await db.put('mem', item
 export async function remove(id) { await db.del('mem', id); drop(); }
 export async function clearKind(kind) { for (const i of await all()) if (i.kind === kind) await db.del('mem', i.id); drop(); }
 
-const BASIC = new Set(terms('好き 嫌い 今日 明日 自分 必要 教え 覚え 話 事 人 時 大好き 苦手 得意 決め 決定 約束 予定'));
+const BASIC = new Set(terms('私 僕 俺 何 誰 前 今 最近 昨日 一番 好き 嫌い 今日 明日 自分 必要 教え 覚え 話 事 人 時 大好き 苦手 得意 決め 決定 約束 予定'));
 export function scoreItem(item, qTerms, qTopics) {
   const it = new Set(terms(item.text + ' ' + (item.key || ''))); let s = 0, strong = 0;
   for (const t of qTerms) if (it.has(t)) { const b = BASIC.has(t); s += b ? 0.25 : t.length > 2 ? 2 : 1.4; if (!b) strong++; }
@@ -75,6 +83,12 @@ export async function recall(query, { k = 4, kinds = null, min = 1.2, since = In
   const day = 864e5;
   for (const h of hits) { h.sure = h.item.src === 'user' && Date.now() - h.item.at < 180 * day; h.s += h.item.decided ? .3 : 0; }
   return hits.sort((a, b) => b.s - a.s || b.item.at - a.item.at).slice(0, k);
+}
+// 保存していなくても、これまでに自分が言ったこと全部（このチャットと、ほかのチャット）から探す
+export async function saidBefore(query, { history = [], before = Infinity } = {}) {
+  const q = new Set(terms(query)), now = history.filter(m => m.role === 'user').map((m, i) => ({ text: m.text, at: m.t || 0, near: 1 + i / 1e3 })), ids = new Set(now.map(x => x.text)), old = (await db.all('msgs')).filter(m => m.role === 'user' && m.t < before && !ids.has(m.text)).map(m => ({ text: m.text, at: m.t, near: 0 }));
+  const hits = []; for (const m of [...now, ...old]) for (const x of String(m.text).split(/[。\n!！]/).map(y => y.trim())) { if (x.length < 4 || x.length > 160 || isQuestion(x) || asksFor(x)) continue; const r = scoreItem({ text: x }, q, []); if (r.strong) hits.push({ text: x, at: m.at, s: r.s + m.near * .6 + (aboutSelf(x) ? .8 : 0) }); }
+  return hits.filter(h => h.s >= 1.9).sort((a, b) => b.s - a.s || b.at - a.at).slice(0, 3);
 }
 export const soul = async () => (await all()).filter(i => i.kind === 'soul').slice(0, 12);
 
@@ -92,10 +106,11 @@ export function extract(text, { lastAssistant = '' } = {}) {
   if (isQuestion(t)) return null;
   const k = classify(t);
   if (k === 'soul' && /(して|しないで|やめて|答えて|話して|呼んで|使って|使わないで|がいい|で)[。!！ねよ]*$/.test(s)) return { mode: 'save', text: t, kind: 'soul' };
-  if (/(作って|書いて|直して|調べて|教えて|見せて|して(ほしい|ください|くれ)?)[。!！]*$/.test(s)) return null;
+  if (asksFor(t)) return null;
   const line = t.split(/[。\n!！]/).map(x => x.trim()).filter(Boolean).find(x => !isQuestion(x) && x.length <= 80 && (
     /((が|は|も)(大)?(好き|嫌い|苦手|得意)(だ|です|なん|で|だよ|なの|だな)*$)|誕生日は|アレルギー(が|だ|で|なん)|に決めた|ことにした|に決定|で決まり|約束(した|だ|ね)|(に|で)住んで(る|いる|ます|います)|飼って(る|いる|ます|います)|(名前|職業|出身|最寄り駅?)は.+(だ|です|だよ)?$/.test(norm(x))));
   if (line) return { mode: 'save', text: line, kind: classify(line) === 'storage' ? 'memory' : classify(line) };
+  const own = t.split(/[。\n!！]/).map(x => x.trim()).filter(Boolean).find(x => x.length <= 80 && aboutSelf(x)); if (own) return { mode: 'save', text: own, kind: classify(own) === 'project' ? 'project' : 'memory' }; // 決まった形でなくても、自分のことを話していれば覚える
   return null;
 }
 export function recallAsk(text) { // 「私の好きな食べ物なんだっけ？」のような直接の思い出し

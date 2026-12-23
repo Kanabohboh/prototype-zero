@@ -72,6 +72,7 @@ export async function send(text, { again = false } = {}) {
   text = (text ?? input.value).trim(); if (app.run || (!text && !app.pending.length)) return;
   if (host.serving) return toast('スマホからの質問に答えています。終わるまで少し待ってください');
   if (!text) text = 'このファイルの内容を教えて';
+  app.digest?.abort();
   app.run = new AbortController(); // 保存を待つ間の二重送信を防ぐ
   input.value = ''; grow();
   if (!app.chat) { app.chat = { id: uid(), title: '', at: Date.now() }; }
@@ -94,6 +95,7 @@ async function reply(u, files = [], again = false) {
   } catch (e) { console.error(e); if (!cur) { cur = { id: uid(), chat: chatId, role: 'assistant', t: Date.now(), text: '' }; on(cur); } cur.live = false; cur.text ||= 'うまく処理できませんでした。'; cur.notes = [...(cur.notes || []), String(e.message || e)]; }
   w.remove(); if (raf) cancelAnimationFrame(raf); delete cur.live; delete cur.status; for (const id of cur.files || []) if (!app.files.has(id)) app.files.set(id, await db.get('files', id));
   await saveMsg(cur); app.run = null; document.body.classList.remove('busy'); $('#bSend').setAttribute('aria-label', '送信'); if (cur.el) paint(cur, cur.el); layout(); paintState(); if (app.settings.autoSay) say(cur.text); agent.prewarm();
+  const dg = app.digest = new AbortController(); setTimeout(async () => { if (dg.signal.aborted || app.run) return; const r = await agent.digest(dg.signal).catch(() => null), m = r && app.msgs.find(x => x.id === r.id); if (!m) return; m.chips = [...(m.chips || []), r.chip]; await saveMsg(m); if (m.el) paint(m, m.el); }, 700);
 }
 async function needFiles(id, m) { const f = await db.get('files', id); if (f) { app.files.set(id, f); if (m.el) paint(m, m.el); } }
 async function dropFrom(i) { for (const m of app.msgs.splice(i)) await db.del('msgs', m.id); }

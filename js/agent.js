@@ -8,7 +8,11 @@ const CODE_RE = /(コード|プログラム|関数|スクリプト|クラス|メ
 const MAKE = /(作って|つくって|作りたい|作ろう|書いて|作成|生成|用意して|出して|実装して|ほしい|欲しい|サンプル|例を|見せて|(作|つく)れる)/;
 const LANGS = { python: ['python', 'パイソン', '\\.py\\b'], javascript: ['javascript', '\\bjs\\b', 'ジャバスクリプト', 'node'], typescript: ['typescript', '\\bts\\b'], go: ['golang', 'go言語', '\\bgo\\b'], rust: ['rust'], java: ['\\bjava\\b'], php: ['\\bphp\\b'], ruby: ['ruby'], c: ['c言語', '(?<![a-z])c(?![a-z+#])で'], sql: ['\\bsql\\b', 'sqlite'], swift: ['swift'], kotlin: ['kotlin'], html: ['html'], css: ['\\bcss\\b'], bash: ['bash', 'シェル'], cpp: ['c\\+\\+'], csharp: ['c#'] };
 export const langOf = t => { const s = norm(t); for (const [k, v] of Object.entries(LANGS)) if (v.some(p => new RegExp(p).test(s))) return k; return ''; };
-export const isCodeAsk = (t, prev) => CODE_RE.test(norm(t)) || /```/.test(t) || (prev && /(直して|動かない|エラー|ここ|それ|もっと|追加|変えて|色|ボタン|画面|続き|説明して)/.test(t) && t.length < 80);
+// 「C++が好き」のように、コードの言葉が出てくるだけの雑談は、コードの依頼として扱わない
+const TROUBLE = /```|エラー|バグ|動かない|落ちる|error|exception|undefined|null|traceback|直(し|ら)|なぜ|原因/i, HOW = /(書き方|使い方|やり方|方法|違い|とは|仕組み|どう(やって|すれば|したら|書)|サンプル|例を|実装|コードを|関数|クラス|配列|変数|ループ)/;
+export const codeTalk = t => t.length < 120 && !TROUBLE.test(t) && !HOW.test(t) && !MAKE.test(t) && !st.asksFor(t) && (!st.isQuestion(t) || /(好き|嫌い|どう思う|得意|派|使ってる|おすすめ|人気)/.test(t));
+export const isCodeAsk = (t, prev) => !codeTalk(t) && isCodeTopic(t, prev);
+const isCodeTopic = (t, prev) => CODE_RE.test(norm(t)) || /```/.test(t) || (prev && /(直して|動かない|エラー|ここ|それ|もっと|追加|変えて|色|ボタン|画面|続き|説明して)/.test(t) && t.length < 80);
 
 const COLORS = { 赤: '#e5484d', 青: '#3b82f6', 緑: '#1f9d63', 黄: '#c99a06', オレンジ: '#ea7317', 紫: '#8b5cf6', ピンク: '#e255a1', 水色: '#0ea5c6', 茶: '#a16207', 黒: '#3a3f4b', グレー: '#64748b', 灰: '#64748b', 藍: '#4458d8', 金: '#b98a17' };
 const CFG = /(<script[^>]*id="zero-config"[^>]*>)([\s\S]*?)(<\/script>)/;
@@ -93,7 +97,8 @@ export class Agent {
     if (st.recallAsk(text) && !code) {
       const hits = await st.recall(text, { k: 3 });
       if (hits.length) { const h = hits[0]; msg.card = { tool: '記憶検索', detail: hits.map(x => `${st.KINDS[x.item.kind]}：${x.item.text}`).join('\n') }; const s = h.item.text.replace(/[。.]$/, ''); return say(h.sure && h.strong ? `「${s}」と聞いています。` : `たしか「${s}」でしたよね？ 違っていたら教えてください。`); }
-      return say('それはまだ聞いていないと思います。教えてもらえれば覚えておきます。');
+      const said = await st.saidBefore(text, { history, before: t0 }); if (said.length) { const s = said[0].text.replace(/[。.]$/, ''); msg.card = { tool: '会話の検索', detail: said.map(x => x.text).join('\n') }; return say(`前に「${clip(s, 80)}」と言っていましたね。`); }
+      return say('記憶とこれまでの会話を探しましたが、見つかりませんでした。教えてもらえれば覚えておきます。');
     }
 
     // 名前とできることは、小さいモデルだと作り話になるので、本当のことをコードが答える（名前を付けかえている時はモデルに任せる）
@@ -149,6 +154,7 @@ export class Agent {
     for (let n = 0, r = await this.stream(brain, req, msg, up, opt); r === null; n++) { msg.text = msg.lead || ''; r = await this.stream(brain, { ...req, messages: [lite && !n ? p.messages[0] : { role: 'system', content: 'あなたは親切な日本語のAIアシスタントです。' }, { ...p.messages.at(-1) }], temperature: n ? 1 : 0.75 }, msg, up, n ? {} : opt); }
     // 前の返事と一字一句同じ文（決まり文句の使い回し）は落とす。次の文脈にも残さない
     if (lite && !code && !msg.stopped) { const old = new Set(history.filter(m => m.role === 'assistant').slice(-6).flatMap(m => m.text.match(/[^。！？!?\n]+[。！？!?]*/g) || []).map(x => x.trim()).filter(x => x.length >= 8)), keep = (msg.text.match(/[^。！？!?\n]+[。！？!?]*\n*/g) || []).filter(x => !old.has(x.trim())); if (keep.length && keep.join('').trim().length >= 4) { msg.text = keep.join('').trim(); up(); } }
+    if (!ex && !code && !again && !msg.stopped && !msg.error && lite !== 'cpu' && lite !== 'small' && lite !== 'over') this.later = { text, id: msg.id, chat };
     return msg;
   }
 
@@ -169,6 +175,15 @@ export class Agent {
     if (echo && !req.signal?.aborted) { delete msg.status; return null; }
     if (req.signal?.aborted) msg.stopped = true; if (!msg.text.trim()) msg.text = lead + (msg.stopped ? '（停止しました）' : 'うまく言葉にできませんでした。言い方を変えてもう一度お願いします。');
     delete msg.status; delete msg.live; up(); return clean(raw);
+  }
+
+  // 決まった言い回しに当てはまらない話から、長く覚えておくことを1つ抜き出す。答え終わった後、次の発言が来るまでの空き時間にだけ動く
+  async digest(signal) {
+    const j = this.later; this.later = null; if (!j || j.text.length < 8 || j.text.length > 200 || st.isQuestion(j.text) || st.asksFor(j.text)) return null;
+    const brain = this.b.pc?.on ? (this.b.pc.state === 'ok' ? this.b.pc.brain('chat') : null) : this.b.cur; if (!brain?.ready || brain.role === 'code' || tiny(brain)) return null; let s = '';
+    try { for await (const t of this.b.run(brain, { messages: [{ role: 'system', content: '発言から、話し手について来月も役に立つ事実を1つだけ、発言にある言葉を使って短く書き出します。好み、持ち物、仕事や学校、家族、予定、決めたことが対象です。その場の気分や出来事だけなら「なし」とだけ書きます。' }, { role: 'user', content: 'この前からギター触っててさ、まだFが押さえられない' }, { role: 'assistant', content: 'ギターを練習している' }, { role: 'user', content: '今日はほんと寒かったわ' }, { role: 'assistant', content: 'なし' }, { role: 'user', content: j.text }], max: 48, temperature: 0, signal })) s += t; } catch { return null; }
+    if (signal?.aborted) return null; const x = clean(s).split('\n')[0].replace(/^[「『]|[」』。]+$/g, '').trim(), own = new Set(terms(j.text)), got = terms(x); if (!x || /^(なし|無し|特になし)/.test(x) || x.length > 60 || !got.length || got.filter(t => own.has(t)).length < got.length * .7) return null; // 発言に無い言葉が多ければ、作り話とみなして捨てる
+    const r = await st.add(x, { kind: 'memory', src: 'auto' }); if (r.dup) return null; this.ev({ type: 'mem' }); return { ...j, chip: { type: 'saved', id: r.item.id, label: 'メモリーに保存', text: r.item.text, old: r.replaced } };
   }
 
   // 質問が来る前に、性格とルールの部分だけ先に計算しておく（CPUの頭脳だけ。いまの会話が続きならなにもしない）
