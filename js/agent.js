@@ -52,10 +52,19 @@ export const clean = s => s.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace
 // 大きさで渡し方を変える：1B未満はごく短く、4Bまでは役割と答え方をふつうの文で、それより上は全部のルールを渡す
 const isCodeLib = l => l.bundled === 'code' || /コード|code/i.test(l.kind || ''); // 雑談の時に、コードの部品を資料として渡さない
 const tiny = b => b.model?.rank <= 42 || /(^|[^\d.])0\.\d+B|350M|135M/i.test(b.label || ''), liteOf = b => canThink(b) ? 'free' : b.kind === 'over' ? 'over' : b.kind === 'cpu' ? (tiny(b) ? 'cpu' : 'mid') : tiny(b) ? 'small' : b.model?.rank <= 86 ? 'mid' : false;
+// カセットが使えているかを聞かれたか（作り方や編集の頼みは含めない）
+export const askCassette = t => t.length <= 60 && /カセット/.test(t) && !/(作っ|作り|作る|作れ|書い|書き|直し|追加|外し|外す|消し|消す|テープ|ゲーム|コンロ|ガス)/.test(t) && (/(使え|つかえ|使って|効い|効か|きいて|入って|入った|入れた|はいって|差さ|差し|刺さ|挿さ|さして|さした|読み込|読めて|認識|動い|反映|つながって|見えて|参照|確認)/.test(t) || /カセット(って|は|とは|の中身は?)?(何|なに|どれ|ある)?(ですか|なの|が|は|の)?[?？。]*$/.test(t));
 // じっくり考えてから答えた方がよい質問か
 const HARD = /(なぜ|なんで|どうして|理由|比べ|比較|どっち|どちら|計画|考えて|設計|戦略|作戦|順番|証明|解いて|解き方|原因|べき|メリット|デメリット|アイデア|案を|矛盾|推理|もし.{2,}たら|どうすれば|どうしたら|改善)/;
 export const needThink = (t, mode = 'auto') => mode === 'on' ? t.length > 6 : mode === 'off' ? /(じっくり|よく|深く|ちゃんと)考えて/.test(t) : HARD.test(t) || t.length > 90;
 export class Agent {
+  // 今の本当の状態。モデルは自分の作りを知らず想像で答えてしまうので、調べた事実を渡す
+  async status() {
+    const all = (await cas.list()), on = all.filter(c => c.on), off = all.filter(c => !c.on), name = c => `「${c.name}」（${c.n}項目）`, pc = this.b.pc?.on, here = pc ? 'このスマホ' : 'この端末';
+    const text = on.length ? `はい、使えています。${here}に今差しているカセットは、${on.map(name).join('、')}です。話の内容に合う項目がある時だけ使い、使った時は返事の下に「参照：」と出ます。` : off.length ? `入ってはいますが、今は切ってあります（${off.map(name).join('、')}）。設定の「カセット」でスイッチを入れると使えます。` : `カセットは使えますが、${here}にはまだ1つも差していません。設定の「カセット」で「ファイルを読み込む」を押して選ぶと使えます。カセットは端末ごとに入れます。`;
+    const facts = `カセット（性格と知識を足すファイル）の機能は使える。${on.length ? `今差しているのは${on.map(name).join('、')}` : '今は1つも差していない。設定の「カセット」から入れられる'}。話に合う項目があった時だけ「手元のメモ」として届く。覚えたことは「蓄え」に残る。${pc ? 'スマホからPCの中のモデルを使っていて、チャットはPCと同じになる。' : ''}モデルの変更、カセット、蓄え、追加学習、PCとスマホの連携は、アプリの設定にある`;
+    return { on, text, facts };
+  }
   // 会話用の頭脳が、自分で考えられる大きさか（まだ読み込んでいなくても分かる範囲で）
   thinks() { const pc = this.b.pc; return canThink(pc?.on ? (pc.state === 'ok' ? pc.brain('chat') : null) : this.b.over ? null : this.b.cur?.role === 'chat' ? this.b.cur : this.b.plan?.chat); }
   constructor({ brains, settings, onEvent }) { this.b = brains; this.set = settings; this.ev = onEvent || (() => {}); }
@@ -114,6 +123,8 @@ export class Agent {
       return say('記憶とこれまでの会話を探しましたが、見つかりませんでした。教えてもらえれば覚えておきます。');
     }
 
+    // カセットが使えているかは、モデルの想像ではなく、調べて答える
+    if (!files.length && askCassette(text)) { const s = await this.status(); msg.card = { tool: 'カセットの確認', detail: s.on.length ? s.on.map(c => `${c.name}：${c.n}項目`).join('\n') : '差しているカセットなし' }; return say(s.text); }
     const thinks = !code && this.thinks(); // 考えられるモデルには、決まった返事を使わず自分の言葉で答えさせる
     // 名前とできることは、小さいモデルだと作り話になるので、本当のことをコードが答える（名前を付けかえている時はモデルに任せる）
     const nm = !thinks && !code && !files.length && text.length < 30 && text.trim(), named = nm && (await st.soul()).some(s => /名前|名乗|呼/.test(s.text));
@@ -165,7 +176,7 @@ export class Agent {
     // 前に出てしまった「指示文の言い返し」を会話の続きとして見せると、まねをして繰り返すので、その分は外す
     const rules = [CORE, baseLib?.always || '', ...act.map(a => a.always)].join('\n'), past = []; for (let i = 0; i < history.length; i++) { const a = history[i], b = history[i + 1]; if (a.role === 'user' && b?.role !== 'user' && b && (echoes(b.text, rules, a.text) || (lite && (b.text.replace(/[\s。！!？?]/g, '').length < 6 || past.some(p => p.role === 'assistant' && same(p.text, b.text)))))) { i++; continue; } past.push(a); }
     const deep = lite === 'free' && !code && brain.model?.think && brain.ctx >= 4096 && needThink(text, this.set.think), room = deep ? 1100 : 0;
-    const p = build({ ctx: brain.ctx, out: out + room, soul, base: baseLib?.always || '', cassette: cas.alwaysBlock(act), facts, refs: all, files: fileRefs, extra, history: past, user: text, code, lite, own: lite && lite !== 'free' ? (await teach.all()).filter(x => x.messages.length === 2).map(x => x.messages.map(m => m.content)) : [] });
+    const p = build({ ctx: brain.ctx, out: out + room, about: lite === 'free' ? (await this.status()).facts : '', soul, base: baseLib?.always || '', cassette: cas.alwaysBlock(act), facts, refs: all, files: fileRefs, extra, history: past, user: text, code, lite, own: lite && lite !== 'free' ? (await teach.all()).filter(x => x.messages.length === 2).map(x => x.messages.map(m => m.content)) : [] });
     msg.role2 = brainRole; msg.model = brain.label; msg.kind = brain.kind; msg.refs = p.used.filter(r => r.tag === '資料' && r.lib !== 'base').map(r => ({ lib: r.lib, name: r.libName, h: r.h, n: r.n })); msg.recalled = facts.length || undefined;
     const req = { messages: p.messages, max: shareOnly && brainRole === 'chat' && lite !== 'free' ? 180 : out + room, think: deep || undefined, temperature: code ? 0.25 : again ? 0.85 : lite === 'free' ? 0.7 : lite ? 0.5 : 0.6, signal }, opt = code || /(ルール|指示|カセット|あなた|きみ|君|ゼロ)/.test(text) ? {} : { rules, user: text, prior: (lite ? history : []).slice(-6).map(m => m.text) };
     // 指示文をそのまま言い返し始めたら捨てて、前置きも前の会話も外して言い直す（2回まで。最後は出たものをそのまま見せる）。小さいモデルは、前の自分の返事や相手の言葉をそのまま写すこともある
