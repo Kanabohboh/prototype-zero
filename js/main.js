@@ -63,7 +63,7 @@ function paint(m, node) {
 const ASKS = [['1980円の3割引きはいくら？', '次の金曜までに決めたいことを整理したい', 'ブラックホールとは？', '「バグとり丸」という名前のタスク管理アプリを作って'], ['30坪は何平米？', '今日あったこと、ちょっと聞いて', '元日まであと何日？', 'Pythonで二分探索を書いて'], ['10分後に洗濯物って教えて', '好きな食べ物はラーメン。覚えておいて', 'オーロラについて教えて', '緑の家計簿アプリを作って']];
 export function layout() {
   if (app.saver?.on) return;
-  const has = app.msgs.length > 0; empty.hidden = has; if (!document.body.classList.contains('booting') && app.up) { wrap.classList.toggle('empty', !has); wrap.classList.toggle('top', has); document.body.classList.toggle('talk', has); document.body.classList.toggle('fresh', !has && !app.box && !app.needSetup); avatar.size(has ? 240 : 720); avatar.fps(app.run ? 20 : has ? 30 : 0); }
+  const has = app.msgs.length > 0; empty.hidden = has; if (!document.body.classList.contains('booting') && app.up) { wrap.classList.toggle('empty', !has); wrap.classList.toggle('top', has); document.body.classList.toggle('talk', has); document.body.classList.toggle('fresh', !has && !app.box && !app.needSetup); avatar.size(has ? 360 : 720); avatar.fps(app.run ? 20 : has ? 30 : 0); }
   $('#ideas').replaceChildren(); if (!has) paintEmpty(); paintDown();
 }
 const hello = () => { const h = new Date().getHours(); return `${h < 4 ? '遅くまでお疲れさまです' : h < 11 ? 'おはようございます' : h < 18 ? 'こんにちは' : 'こんばんは'}。<br>ご用件をどうぞ。`; };
