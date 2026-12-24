@@ -299,7 +299,7 @@ host.models = {
 /* ---------- 起動 ---------- */
 async function init() {
   M.log('――起動'); const crash = M.guard.check(); app.crash = crash; if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {}); if ('caches' in window) caches.keys().then(k => { app.build = k.filter(x => /^zero-[0-9a-f]{10}$/.test(x)).join(' '); }).catch(() => {}); if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => toast('新しい版が入りました。開き直すと使えます'));
-  Object.assign(app.settings, await db.kget('settings', {})); const lost = await cas.recover().catch(() => null);
+  Object.assign(app.settings, await db.kget('settings', {})); await st.retell().catch(() => {}); const lost = await cas.recover().catch(() => null);
   app.dev = await M.probe(); app.cat = await M.catalog(app.dev.f16 !== false, null, !app.dev.mobile);
   if (!app.dev.mobile) await host.start(); await pc.start(); web.set = app.settings; await web.load(); if (!app.dev.mobile) web.start(); const wp = readWeb(location.hash); if (wp && !app.dev.mobile) { app.webPair = wp; history.replaceState(null, '', location.pathname + location.search); } const hp = readLink(location.hash); if (hp) { app.pairText = location.hash; history.replaceState(null, '', location.pathname + location.search); }
   await replan(); app.fetch = await db.kget('fetch'); if (app.fetch) await db.kset('fetch', null); if (app.fetch) app.needSetup = true; const facts = (await st.all()).length, cs = (await cas.list()).filter(c => c.on).length; app.lost = lost;

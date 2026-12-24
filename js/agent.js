@@ -2,7 +2,7 @@
 import * as db from './db.js'; import * as lib from './library.js'; import * as cas from './cassette.js'; import * as st from './stores.js';
 import * as F from './files.js'; import { runTools, looksWordProblem, evaluate, fmt, normalizeNumbers } from './tools.js';
 import { wikiQuery, wikiSearch, firstSentences } from './wiki.js'; import * as teach from './teach.js'; import { build, systemOf, echoes, same, greeting, CORE } from './context.js';
-import { norm, uid, clip, estTokens, cutToTokens, terms, canThink } from './text.js';
+import { norm, uid, clip, estTokens, cutToTokens, terms, canThink , toYou } from './text.js';
 
 // 話を共有しているだけか。「〜のコツ」「〜の違い」のように名詞で止めた質問は、質問として扱う
 const TOPIC = /(方法|コツ|違い|仕組み|しくみ|の仕方|[ぁ-ん]方|理由|意味|とは|使い分け|対処|対処法|手順|原因|おすすめ|基本|注意|進行|設定|決まり|関係|メニュー|こと|言語|大丈夫|平気|だっけ|ってある|いくらかかる|まで|かな|の|は|方がいい|いい)[。!！]*$/;
@@ -121,7 +121,7 @@ export class Agent {
     // 4. 直接の思い出し（記憶検索）
     if (st.recallAsk(text) && !code) {
       const hits = await st.recall(text, { k: 3 });
-      if (hits.length) { const h = hits[0]; msg.card = { tool: '記憶検索', detail: hits.map(x => `${st.KINDS[x.item.kind]}：${x.item.text}`).join('\n') }; const s = h.item.text.replace(/[。.]$/, ''); return say(h.sure && h.strong ? `「${s}」と聞いています。` : `たしか「${s}」でしたよね？ 違っていたら教えてください。`); }
+      if (hits.length) { const h = hits[0]; msg.card = { tool: '記憶検索', detail: hits.map(x => `${st.KINDS[x.item.kind]}：${x.item.text}`).join('\n') }; const s = toYou(h.item.text).replace(/[。.]$/, ''); return say(h.sure && h.strong ? `「${s}」と聞いています。` : `たしか「${s}」でしたよね？ 違っていたら教えてください。`); }
       const said = await st.saidBefore(text, { history, before: t0 }); if (said.length) { const s = said[0].text.replace(/[。.]$/, ''); msg.card = { tool: '会話の検索', detail: said.map(x => x.text).join('\n') }; return say(`前に「${clip(s, 80)}」と言っていましたね。`); }
       return say('記憶とこれまでの会話を探しましたが、見つかりませんでした。教えてもらえれば覚えておきます。');
     }

@@ -37,6 +37,8 @@ export async function installBundled(id, dir, type, onProgress) {
   return guarded(id, async () => { const rec = await lib.install(id, src.map(f => async () => { const x = await f(); return { stream: () => x.body }; }), { type, keepRaw: type !== 'base', info: { bundled: dir }, onProgress: b => onProgress?.(Math.min(1, b / m.chars)) }); rec.version = m.version; await db.put('libs', rec); return rec; });
 }
 export async function ensureBase(onProgress) {
+  // 前に差したコードカセットの作者名と口調を、今のものに合わせる（役の名前が入っていると、小さいモデルが自分をその役だと思い込む）
+  const cc = await db.get('libs', 'c-code'); if (cc) { const always = String(cc.always || '').replace(/JARVISのような執事の口調で話す。落ち着いて丁寧に、/, '口調は、落ち着いて丁寧に。'); if (cc.author !== 'Kanabohboh' || always !== cc.always) await db.put('libs', { ...cc, author: 'Kanabohboh', always }); }
   const have = await base();
   try { const m = await (await fetch(new URL('../cassettes/base/manifest.json', import.meta.url))).json(); if (have?.version === m.version) return have; } catch { if (have) return have; throw new Error('底上げ用カセットを読み込めませんでした'); }
   return installBundled('base', 'base', 'base', onProgress);

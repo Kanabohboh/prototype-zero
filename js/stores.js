@@ -1,6 +1,6 @@
 // ゼロが自分で書き換える5つの蓄え。カセットはここには入らない（カセットは読み取り専用で別置き）。
 import * as db from './db.js';
-import { terms, norm, uid, clip } from './text.js';
+import { terms, norm, uid, clip, theirs, aboutUser } from './text.js';
 
 export const KINDS = { soul: 'ソウル', memory: 'メモリー', study: 'スタディ', project: 'プロジェクト', storage: 'ストレージ' };
 export const KIND_DESC = { soul: '性格と行動ルール', memory: 'あなたのこと・約束・決定', study: 'ゼロの勉強（知識・手順・失敗と対処）', project: '制作物の仕様と進捗', storage: 'ファイル置き場と、分けられない話の要約' };
@@ -15,7 +15,7 @@ const TOPICS = {
 const TOPIC_RE = Object.entries(TOPICS).map(([k, v]) => [k, new RegExp(v.split(' ').map(w => /^[a-z]+$/.test(w) ? `(?<![a-z])${w}(?![a-z])` : w).join('|'))]);
 export const topicsOf = t => { t = norm(t); return TOPIC_RE.filter(([, r]) => r.test(t)).map(x => x[0]); };
 
-const SELF = /(私|わたし|僕|ぼく|俺|おれ|自分|うち)/;
+const SELF = /(ユーザー|私|わたし|僕|ぼく|俺|おれ|自分|うち)/;
 // 「〜なんだよね」「なんか」の「なん」や、「〜かな」と言い切りを和らげる形は、質問ではない
 const ASKW = /(何|なに|なんで(?!も|す)|なん(?!だ(?!っけ|ろう|った)|です(?!か)|か|て|と|や|で(?!す))|どう(?!しても|せ|ぞ|も|にか|やら)|どこ(?!か)|いつ(?!も|か|の間|ま)|誰(?!か|も)|だれ(?!か|も)|なぜ|どれ(?!も|か)|どっち(?!も)|どちら(?!も)|どの|どんな|いくら(?!でも|か)|いくつ(?!か|も))/;
 export const isQuestion = t => { t = t.trim(); if (/[?？][!！]?$/.test(t)) return true; const last = t.split(/[。\n!！]/).filter(x => x.trim()).pop() || t; if (/(教えて|覚えてる|知ってる|ですか|ますか|だっけ|たっけ)\s*$/.test(last)) return true; return ASKW.test(last) && !/(よ|よね|ね|けど|けどさ|んだ|わ|さ)$/.test(last.trim()); };
@@ -34,8 +34,8 @@ export function classify(t) {
 // 「私の好きな食べ物はラーメン」→ 見出し「好きな食べ物」。同じ見出しは新しい方で上書きする
 export function keyOf(t) {
   const s = norm(t).replace(/^(ねえ|あのね|えっと|ちなみに|実は|そういえば)[、, ]*/, '');
-  let m = s.match(/^(?:(?:私|わたし|僕|ぼく|俺|おれ|自分|うち)(?:の|が|的に|にとって)?)?([^はがを、。]{1,16}?)は(.+)$/);
-  if (m && !/^(私|わたし|僕|ぼく|俺|おれ|自分|今日|昨日|明日|これ|それ|あれ)$/.test(m[1])) return m[1].replace(/^(私|僕|俺|自分)の/, '').trim();
+  let m = s.match(/^(?:(?:ユーザー|私|わたし|僕|ぼく|俺|おれ|自分|うち)(?:の|が|は|的に|にとって)?)?([^はがを、。]{1,16}?)は(.+)$/);
+  if (m && !/^(ユーザー|私|わたし|僕|ぼく|俺|おれ|自分|今日|昨日|明日|これ|それ|あれ)$/.test(m[1])) return m[1].replace(/^(ユーザー|私|僕|俺|自分)の/, '').trim();
   if (m = s.match(/([^はがを、。\s]{1,20})が(大)?(好き|嫌い|苦手|得意)/)) return '';
   return '';
 }
@@ -45,12 +45,13 @@ const FLEETING = /(今日|昨日|さっき|今朝|今夜|いま|今、|今は|�
 const LASTING = /派(だ|な|です|かな|$)|(を|も|は)?(使って|つかって|通って|習って|勉強して|目指して|働いて|作って|続けて|集めて|やって|育てて|乗って)(る|いる|ます|います)|[0-9]+(歳|才)|(小学|中学|高校|大学|専門学校|社会人|学生|エンジニア|会社員|フリーランス|開発者)(生|だ|です|な|やって|$)|(飲め|食べられ|食べれ|でき|泳げ|読め)ない|(引っ越す|引っ越した|転職する|転職した|結婚|入学|卒業|買った|買う予定|買おうと)|(趣味|特技|夢|目標|推し|愛用|専門|担当|本名|あだ名)(は|が)|(一番|いちばん|よく|普段|ふだん|いつも|ずっと|基本).{0,16}(は|使う|使って|聴く|聞く|見る|やる|食べる|飲む|好き)|(好き|嫌い|苦手|得意)/;
 export const asksFor = t => ASKING.test(norm(t).trim());
 export const aboutSelf = t => { const s = norm(t).trim(); return s.length >= 5 && s.length <= 160 && !isQuestion(t) && !asksFor(t) && !FLEETING.test(s) && (LASTING.test(s) || /(私|わたし|僕|ぼく|俺|おれ|自分|うち)(が|は|の|も|って|的|にとって)/.test(s)); };
+const told = (t, kind) => kind === 'memory' ? aboutUser(t) : theirs(t); // 残す時は「ユーザーは〜」の形で
 const cache = { v: null };
 export async function all() { return cache.v ??= (await db.all('mem')).sort((a, b) => b.at - a.at); }
 const drop = () => { cache.v = null; };
 
 export async function add(text, { kind, src = 'chat', ref = '', title = '', confirmed = true, decided = false, wrong = '' } = {}) {
-  text = text.trim(); kind ||= classify(text);
+  text = text.trim(); kind ||= classify(text); if (src !== 'wiki') text = told(text, kind);
   const key = title || (kind === 'memory' || kind === 'project' || kind === 'study' ? keyOf(text) : '');
   const items = await all(), n = norm(text);
   const same = items.find(i => i.kind === kind && norm(i.text) === n);
@@ -64,11 +65,13 @@ export async function add(text, { kind, src = 'chat', ref = '', title = '', conf
   await db.put('mem', item); drop();
   return { item, replaced: old?.text };
 }
-export async function put(item) { item.at = Date.now(); await db.put('mem', item); drop(); }
+// 前の版で「僕は〜」のまま覚えた分も、1回だけ直す（日付はそのまま）
+export async function retell() { if (await db.kget('retold', 0)) return; for (const i of await db.all('mem')) { if (i.ref || i.src === 'wiki') continue; const t = told(i.text, i.kind); if (t !== i.text) await db.put('mem', { ...i, text: t }); } drop(); await db.kset('retold', 1); }
+export async function put(item) { if (item.src !== 'wiki') item.text = told(item.text, item.kind); item.at = Date.now(); await db.put('mem', item); drop(); }
 export async function remove(id) { await db.del('mem', id); drop(); }
 export async function clearKind(kind) { for (const i of await all()) if (i.kind === kind) await db.del('mem', i.id); drop(); }
 
-const BASIC = new Set(terms('私 僕 俺 何 誰 前 今 最近 昨日 一番 好き 嫌い 今日 明日 自分 必要 教え 覚え 話 事 人 時 大好き 苦手 得意 決め 決定 約束 予定'));
+const BASIC = new Set(terms('ユーザー ゼロ 私 僕 俺 何 誰 前 今 最近 昨日 一番 好き 嫌い 今日 明日 自分 必要 教え 覚え 話 事 人 時 大好き 苦手 得意 決め 決定 約束 予定'));
 export function scoreItem(item, qTerms, qTopics) {
   const it = new Set(terms(item.text + ' ' + (item.key || ''))); let s = 0, strong = 0;
   for (const t of qTerms) if (it.has(t)) { const b = BASIC.has(t); s += b ? 0.25 : t.length > 2 ? 2 : 1.4; if (!b) strong++; }
