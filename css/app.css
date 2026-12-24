@@ -105,7 +105,7 @@ i.k,i.s,i.n,i.c,i.f,i.add,i.del{font-style:normal}i.k{color:#c084fc}i.s{color:#8
 .btn{min-height:40px;padding:0 16px;border-radius:20px;background:var(--s3);color:var(--ink);font-size:14px;font-weight:500}.btn:active{filter:brightness(1.300)}.btn.go{background:var(--deep);color:#fff}.btn.ng{color:var(--ng)}.btn:disabled{opacity:.45}
 .chip{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:13px;color:var(--dim);margin-top:10px}.chip button{color:var(--blue);min-height:36px;padding:0 6px}
 .src{font-size:13px;margin-top:10px;color:var(--dim)}.src a,.src button{color:var(--blue);text-align:left}
-.refs{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.src .rp{color:var(--mid);background:var(--s1);border:1px solid var(--line);border-radius:14px;padding:3px 11px;font-size:12.500px;line-height:1.5}.rp:active{background:var(--s3)}
+.refs{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.src .rp{text-decoration:none;color:var(--mid);background:var(--s1);border:1px solid var(--line);border-radius:14px;padding:3px 11px;font-size:12.500px;line-height:1.5}.rp:active{background:var(--s3)}
 .note{font-size:13px;color:var(--dim);margin-top:8px;line-height:1.6}.note.warn{color:var(--warn)}
 .tools{display:flex;align-items:center;margin:4px 0 0 -11px;color:var(--dim)}.tools button{width:40px;height:40px;display:grid;place-items:center}.tools svg{width:18px;height:18px}.tools button:active{color:var(--ink)}.tools span{font-size:12px;margin-left:6px}
 .msg.user{margin-bottom:22px}.msg.user .tools{margin:2px -4px 0 0}.msg.user .tools button{height:34px}.msg.user:not(.tap) .tools{display:none}
@@ -151,6 +151,7 @@ body.saver #avatarWrap{top:50%;left:50%;width:min(140vw,218vh);height:min(140vw,
 .tools .on{color:var(--ok)}
 
 
+.membar>div{display:flex;height:14px;border-radius:7px;overflow:hidden;margin:4px 0 10px;gap:2px}.membar i{display:block;height:100%}.membar p{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--mid);margin:0 0 8px}.membar b{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px}
 .ask.go{background:#16305f;border-color:#2b57a8;color:#cfe3ff}
 /* 広い画面：一覧を左に出したままにし、最初の画面では入力欄を真ん中に置く */
 @media (max-height:720px){#ideas .ask:nth-child(n+3){display:none}}

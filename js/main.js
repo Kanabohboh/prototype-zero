@@ -1,17 +1,18 @@
 import * as db from './db.js'; import * as lib from './library.js'; import * as cas from './cassette.js'; import * as st from './stores.js'; import * as F from './files.js'; import * as M from './models.js';
 import { render, blocks } from './md.js'; import { Brains } from './brains.js'; import { OverBrain } from './brain/over-brain.js'; import { Agent } from './agent.js'; import { startAvatar } from './avatar.js'; import { runBoot } from './boot.js'; import { ics } from './tools.js';
-import { uid, esc, clip, norm, estTokens, canThink } from './text.js'; import { $, el, toast, confirmBox, svg, popMenu } from './dom.js'; import * as teach from './teach.js'; import { Host } from './link/host.js'; import { setupSaver } from './saver.js'; import { Client, readLink } from './link/client.js'; import { openSettings, S, openSheet, closeSheet, pushSheet } from './settings.js';
+import { uid, esc, clip, norm, estTokens, canThink } from './text.js'; import { $, el, toast, confirmBox, svg, popMenu } from './dom.js'; import * as teach from './teach.js'; import { Host } from './link/host.js'; import { Web, readWeb } from './link/web.js'; import { setupSaver } from './saver.js'; import { Client, readLink } from './link/client.js'; import { openSettings, S, openSheet, closeSheet, pushSheet } from './settings.js';
 
 export const app = { chat: null, msgs: [], files: new Map(), pending: [], settings: { wikiAuto: true, tts: true, voice: false }, dev: {}, cat: null, plan: {}, run: null };
 const log = $('#log'), empty = $('#empty'), scroll = $('#scroll'), input = $('#input'), wrap = $('#avatarWrap');
 const avatar = startAvatar($('#avatar'));
 export const brains = app.brains = new Brains({ onState: s => { app.bs = s; paintState(); if (s.slow) toast(`この端末では ${s.slow} は遅めです。設定の「モデル」で一段軽いものを選べます`); if (s.up) toast(`この端末なら、もう一段かしこい ${s.up} も動きそうです。設定の「モデル」から選べます`); if (s.s === 'ready') setTimeout(() => agent.prewarm(), 60); } });
-export const agent = app.agent = new Agent({ brains, settings: app.settings, onEvent: e => { if (e.type === 'timer') armTimers(); if (e.type === 'over' && e.stats.n > 1) import('./over.js').then(o => o.record(e.stats)); } });
+export const agent = app.agent = new Agent({ brains, web: () => app.web, settings: app.settings, onEvent: e => { if (e.type === 'timer') armTimers(); if (e.type === 'over' && e.stats.n > 1) import('./over.js').then(o => o.record(e.stats)); } });
 
 /* ---------- PCとスマホの連携（js/link/） ---------- */
 export const host = app.host = new Host({ brains, busy: () => !!app.run || !!app.loading, onChange: () => { paintState(); app.linkView?.(); app.saver?.pace(); }, onNew: d => { toast(`${d.name} とつながりました`); awake(); }, onApply: { chats: x => synced(x), file: f => F.index(f) } });
-export const pc = app.pc = brains.pc = new Client({ share: () => app.settings.syncChats !== false, onApply: { chats: x => synced(x), file: f => F.index(f) }, onChange: () => { paintState(); app.linkView?.(); } });
+export const pc = app.pc = brains.pc = new Client({ share: () => app.settings.syncChats !== false, onApply: { chats: x => synced(x), file: f => F.index(f) }, onChange: () => { paintState(); app.linkView?.(); if (pc.on && pc.state === 'ok' && brains.cur && !brains.over && !app.run && !app.loading) brains.free().then(paintState); } }); // PCが頭脳になっている間は、スマホの中のモデルを下ろす
 host.onTeach = d => { clearTimeout(app.tt); app.tt = setTimeout(async () => toast(`${d.name} からお手本が届きました（全部で${(await teach.all()).length}件）`), 800); };
+export const web = app.web = host.web = new Web({ pc, onChange: () => { app.webView?.(); host.tell(); } });
 pc.onGone = by => { if (by) toast('PC側で連携が外されました'); replan().then(layout); };
 let lockW; export async function awake() { if (!host.devs.length || app.settings.pcAwake === false || document.hidden || lockW) return; try { lockW = await navigator.wakeLock?.request('screen'); lockW?.addEventListener('release', () => { lockW = null; }); } catch {} } // 頭脳側のPCを眠らせない（このページが見えている間だけ効く）
 document.addEventListener('visibilitychange', () => { if (!document.hidden) awake(); });
@@ -52,7 +53,8 @@ function paint(m, node) {
   for (const id of m.files || []) { const f = app.files.get(id); if (f) h += fileCard(f); }
   if (m.diff) h += `<div class="chip"><span>+${m.diff.plus} 行 / −${m.diff.minus} 行</span><button data-act="diff">差分を見る</button></div>`;
   for (const [i, c] of (m.chips || []).entries()) h += c.done ? `<div class="chip"><span>${esc(c.done)}</span></div>` : c.type === 'saved' ? `<div class="chip"><span>${esc(c.label)}：${esc(clip(c.text, 40))}</span><button data-act="undo" data-i="${i}">取り消す</button></div>` : `<div class="chip"><span>${esc(c.label)}</span><button data-act="keep" data-i="${i}">保存する</button><button data-act="skip" data-i="${i}">しない</button></div>`;
-  for (const s of m.sources || []) h += `<div class="src">出典：<a href="${esc(s.url)}" data-ext target="_blank" rel="noopener noreferrer">${esc(s.title)}</a> ${esc(s.note)}</div>`;
+  if (m.web) h += `<div class="src refs"><span>調べた所：</span>${(m.sources || []).map((s, i) => `<a class="rp" href="${esc(s.url)}" data-ext target="_blank" rel="noopener noreferrer">${i + 1}. ${esc(clip(s.title, 28))}</a>`).join('')}</div>`;
+  else for (const s of m.sources || []) h += `<div class="src">出典：<a href="${esc(s.url)}" data-ext target="_blank" rel="noopener noreferrer">${esc(s.title)}</a> ${esc(s.note)}</div>`;
   if (m.refs?.length) h += `<div class="src refs"><span>参照：</span>${m.refs.map((r, i) => `<button class="rp" data-act="ref" data-i="${i}">${esc(clip((r.h || r.name).split(' › ').pop(), 34))}</button>`).join('')}</div>`;
   if (m.blocked?.length) h += `<div class="note warn">カセットの指示のうち${m.blocked.length}行は、安全のため無効にしています。</div>`;
   for (const n of m.notes || []) h += `<div class="note">${esc(n)}</div>`;
@@ -252,7 +254,7 @@ export async function importModel(file, onProgress) {
   const id = 'my-' + uid(), b = new OverBrain({ id, label: file.name, size: file.size, file, tie: true }, { kind: 'cpu', onStage: M.log }); let r;
   try { r = await b.fetch(onProgress); } catch (e) { const w = new Worker(new URL('./over/over-worker.js', import.meta.url), { type: 'module' }); w.onmessage = () => w.terminate(); w.postMessage({ op: 'delete', id }); throw e; }
   const c = r.cfg, mbs = Math.round(r.total / 1e6), n = c.dim * c.L, ctx = Math.min(c.ctx || 2048, 2048), kv = Math.round(c.L * c.nkv * c.hd * 8 * ctx / 1e6), row = { id, label: file.name.replace(/\.gguf$/i, '').slice(0, 40), mine: true, rank: n > 80000 ? 80 : 40, gb: +(mbs / 1000).toFixed(2), mem: mbs + kv + 60, ram: 0, ctx, think: c.arch === 'qwen3', tie: true, size: file.size, url: '', note: '自分で入れたモデル' };
-  M.setMine([...M.mine(), row]); M.markDownloaded(id); Object.assign(app.settings.models ||= {}, { engine: 'cpu', cpuChat: id }); await db.kset('settings', app.settings); await replan(); if (brains.cur) { await brains.cur.unload(); brains.cur = null; } await brains.start('chat', onProgress); await replan(); return row;
+  M.setMine([...M.mine(), row]); M.markDownloaded(id); Object.assign(app.settings.models ||= {}, { engine: 'cpu', cpuChat: id }); await db.kset('settings', app.settings); await replan(); if (brains.cur) { await brains.free(); } await brains.start('chat', onProgress); await replan(); return row;
 }
 async function wake() { // 2回目以降：端末にあるモデルを載せる（オフラインで動く）
   if (app.settings.over) { try { const { startOver } = await import('./over.js'); if (await startOver(app)) return; } catch (e) { toast('オーバーモデルを始められませんでした：' + clip(e.message, 60)); } }
@@ -263,19 +265,19 @@ async function wake() { // 2回目以降：端末にあるモデルを載せる�
 async function init() {
   M.log('――起動'); const crash = M.guard.check(); app.crash = crash; if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {}); if ('caches' in window) caches.keys().then(k => { app.build = k.filter(x => /^zero-[0-9a-f]{10}$/.test(x)).join(' '); }).catch(() => {}); if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => toast('新しい版が入りました。開き直すと使えます'));
   Object.assign(app.settings, await db.kget('settings', {})); const lost = await cas.recover().catch(() => null);
-  app.dev = await M.probe(); app.cat = await M.catalog(app.dev.f16 !== false); if (app.settings.over && crash?.action) app.settings.over = false;
-  if (!app.dev.mobile) await host.start(); await pc.start(); const hp = readLink(location.hash); if (hp) { app.pairText = location.hash; history.replaceState(null, '', location.pathname + location.search); }
+  app.dev = await M.probe(); app.cat = await M.catalog(app.dev.f16 !== false, null, !app.dev.mobile); if (app.settings.over && crash?.action) app.settings.over = false;
+  if (!app.dev.mobile) await host.start(); await pc.start(); web.set = app.settings; await web.load(); if (!app.dev.mobile) web.start(); const wp = readWeb(location.hash); if (wp && !app.dev.mobile) { app.webPair = wp; history.replaceState(null, '', location.pathname + location.search); } const hp = readLink(location.hash); if (hp) { app.pairText = location.hash; history.replaceState(null, '', location.pathname + location.search); }
   await replan(); app.fetch = await db.kget('fetch'); if (app.fetch) await db.kset('fetch', null); if (app.fetch) app.needSetup = true; const facts = (await st.all()).length, cs = (await cas.list()).filter(c => c.on).length; app.lost = lost;
   return { link: pc.on ? 'pc link (encrypted relay)' : host.devs.length ? `serving ${host.devs.length} phone (encrypted relay)` : '', gpu: app.dev.gpu, engine: app.plan.engine, model: app.plan.chat?.id, ctx: app.plan.ctx, facts, cassettes: cs, dev: app.dev };
 }
 const ready = init(); ready.catch(e => console.error(e));
 const baseReady = ready.then(() => cas.ensureBase()).catch(e => { console.warn(e); app.baseErr = e.message; });
 ready.then(() => { if (host.devs.length) setTimeout(() => { if ($('#popup')?.classList.contains('on')) $('#yes').click(); }, 12000); }).catch(() => {}); // スマホの頭脳になっているPCは、返事が無くても12秒で起動する
-const skip = sessionStorage.getItem('zero.skip'); sessionStorage.removeItem('zero.skip'); await runBoot(ready, !!skip || !!readLink(location.hash)); await ready.catch(() => {});
+const skip = sessionStorage.getItem('zero.skip'); sessionStorage.removeItem('zero.skip'); await runBoot(ready, !!skip || !!readLink(location.hash) || !!readWeb(location.hash)); await ready.catch(() => {});
 if (!app.dev.mobile) app.saver = setupSaver({ app, host, avatar, layout }); app.up = true; dock(); paintState(); paintMic(); grow(); layout(); await new Promise(r => setTimeout(r, 850)); $('#app').classList.add('on'); $('#app').inert = false; setTimeout(() => wrap.classList.add('quick'), 1200);
 if (app.crash) toast(app.crash.action === 'over' ? '前回オーバーモデルの途中で落ちたので、通常に戻しました' : app.crash.action === 'cpu' ? `前回途中で落ちたようなので、もっと軽くして動かします` : app.plan.engine === 'cpu' ? '前回GPUで落ちたようなので、GPUを使わない軽量エンジンにしました' : app.crash.action === 'ctx' ? '前回、回答中に落ちたようなので、文脈を短くしました' : `前回メモリ不足で落ちたようなので、${app.plan.chat ? app.plan.chat.label + ' で動かします。選んだ設定は残しています' : 'モデルを外しました'}`);
 if (app.lost) toast('前回のカセット読み込みが途中で止まっていたので、片付けました。もう一度差してください');
 await baseReady; if (app.baseErr) toast('底上げ用カセットを読み込めませんでした。通信できる所で開き直してください');
-addEventListener('hashchange', () => { if (readLink(location.hash)) { app.pairText = location.hash; history.replaceState(null, '', location.pathname + location.search); openSettings('link'); } });
+addEventListener('hashchange', () => { const w = readWeb(location.hash); if (w) { app.webPair = w; history.replaceState(null, '', location.pathname + location.search); return openSettings('web'); } if (readLink(location.hash)) { app.pairText = location.hash; history.replaceState(null, '', location.pathname + location.search); openSettings('link'); } });
 window.__zero = { teach, importModel, host, pc, pairWith, diag, app, brains, agent, st, cas, lib, db, F, M, send, attach, openChat, newChat, importChat, preview };
-armTimers(); if (app.fetch && !app.msgs.length) { const d = el('<div class="setup"></div>'); empty.replaceChildren(d); fetchBrains(app.fetch, d); } else if (!app.needSetup && !pc.on) wake(); if (app.pairText) openSettings('link'); awake();
+armTimers(); if (app.fetch && !app.msgs.length) { const d = el('<div class="setup"></div>'); empty.replaceChildren(d); fetchBrains(app.fetch, d); } else if (!app.needSetup && !pc.on) wake(); if (app.pairText) openSettings('link'); if (app.webPair) openSettings('web'); awake();

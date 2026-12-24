@@ -36,6 +36,12 @@ export class Client {
     if (!await this.reach()) throw new Error('PCが見つかりません'); let n = 0; const parts = [[]]; let size = 0; for (const x of items) { const s = JSON.stringify(x.messages).length; if (size + s > 30000 && parts.at(-1).length) { parts.push([]); size = 0; } parts.at(-1).push({ messages: x.messages }); size += s; }
     for (const list of parts) { const id = rid(); let got = null; this.asks.set(id, m => { if (m.op === 'took') got = m; }); try { for (let i = 0; i < 24 && !got; i++) { if (i % 6 === 0) this.ch.send({ op: 'teach', id, ep: this.ep, list }, i > 0); await sleep(500); } } finally { this.asks.delete(id); } if (!got) throw new Error(`途中で返事がなくなりました（${n}件は届いています）`); n += list.length; } return n;
   }
+  // PCの検索係に調べてもらう。返事が抜けた時のために、同じ番号で頼み直す（PCは1回しか調べない）
+  async web(q, want, signal) {
+    if (!await this.reach()) throw new Error('PCが見つかりません'); const id = rid(); let got = null, wake; this.asks.set(id, m => { if (m.op === 'web') { got = m.r; wake?.(); } });
+    try { for (let i = 0; i < 7 && !got && !signal?.aborted; i++) { this.ch.send({ op: 'web', id, ep: this.ep, q, want }, i > 0); await new Promise(r => { wake = r; setTimeout(r, 6000); signal?.addEventListener('abort', r, { once: true }); }); } } finally { this.asks.delete(id); }
+    if (!got) throw new Error('PCの検索係から返事がありませんでした'); return got;
+  }
   brain(role) { const i = this.info?.[role] || this.info?.chat; return i ? new PcBrain(this, this.info[role] ? role : 'chat', i) : null; }
 }
 class PcBrain extends Brain {

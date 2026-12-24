@@ -19,7 +19,7 @@ export class WebLLMBrain extends Brain {
       w.onerror = e => { e.preventDefault?.(); this.fail(new Error(e.message || 'モデルのワーカーが止まりました')); };
       w.onmessage = ({ data: m }) => {
         if (m.ev === 'progress') onProgress?.(m.p, m.text);
-        else if (m.ev === 'ready') { this.ready = true; ok(); }
+        else if (m.ev === 'ready') { this.ready = true; this.mem = m.mem; ok(); }
         else if (m.ev === 'error' && !this.ready) ng(Object.assign(new Error(m.message), { code: m.code }));
         else if (m.ev === 'unloaded') this.onUnloaded?.();
         else { this.wait.get(m.id)?.push(m); if (m.ev !== 'tok') { this.ends.get(m.id)?.(); this.ends.delete(m.id); } }
@@ -34,7 +34,7 @@ export class WebLLMBrain extends Brain {
     this.w.postMessage({ op: 'gen', id, messages, max, temperature, schema, noThink: this.model.think && !think });
     try {
       for (;;) {
-        while (q.length) { const m = q.shift(); if (m.ev === 'tok') yield m.t; else if (m.ev === 'done') { this.stats = m; return; } else if (m.ev === 'error') throw new Error(m.message); }
+        while (q.length) { const m = q.shift(); if (m.ev === 'tok') yield m.t; else if (m.ev === 'done') { this.stats = m; if (m.mem) this.mem = m.mem; return; } else if (m.ev === 'error') throw new Error(m.message); }
         await new Promise(r => { wake = r; });
       }
     } finally { this.wait.delete(id); signal?.removeEventListener('abort', stop); }

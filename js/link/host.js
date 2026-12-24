@@ -9,7 +9,7 @@ export class Host {
   attach(d) { d.ch ??= new Channel(this.mesh, d, 'b', m => this.got(d, m).catch(e => M.log(`スマホからの依頼でエラー：${e.message}`))); d.sync ??= new Sync({ send: m => d.ch?.send(m), on: () => !!d.share && this.devs.includes(d), alive: () => Date.now() - (d.seen || 0) < 90000, onApply: this.onApply, onState: () => this.onChange() }); }
   save() { return db.kset('linkDevices', this.devs.map(({ id, name, key, topic, at, share }) => ({ id, name, key, topic, at, share }))); }
   get up() { return this.mesh?.up || 0; }
-  info() { const P = this.brains.plan, one = r => { const m = P[r]; return m && this.brains.has(r) ? { label: m.label, rank: m.rank, think: !!m.think && !m.cpu, ctx: m.cpu ? m.ctx : P.ctx || 2048, cpu: !!m.cpu } : null; }; return { chat: one('chat'), code: one('code') }; }
+  info() { const P = this.brains.plan, one = r => { const m = P[r]; return m && this.brains.has(r) ? { label: m.label, rank: m.rank, think: !!m.think && !m.cpu, ctx: m.cpu ? m.ctx : P.ctx || 2048, cpu: !!m.cpu } : null; }; return { chat: one('chat'), code: one('code'), web: !!this.web?.ok }; }
 
   // QRを出す。中身は1回だけ使える秘密で、10分で切れる
   async pair() {
@@ -21,6 +21,7 @@ export class Host {
     }); this.onChange(); return b64(s);
   }
   endPair() { if (this.q) { this.q.ch?.close(); if (this.q.dev && !this.devs.includes(this.q.dev)) { this.q.dev.sync?.close(); this.q.dev.ch.close(); } } this.q = null; }
+  async tell() { for (const d of this.devs) if (Date.now() - (d.seen || 0) < 90000) d.ch?.send({ op: 'here', ep: EP, info: this.info(), sy: await d.sync?.mark() }); }
   async setShare(d, v) { d.share = v; await this.save(); d.ch?.send({ op: 'here', ep: EP, info: this.info(), sy: await d.sync.mark() }); d.sync.hello(); }
   async remove(d) { d.sync?.close(); await d.ch?.send({ op: 'gone' }, true); d.ch?.close(); this.devs = this.devs.filter(x => x !== d); await this.save(); this.onChange(); }
 
@@ -33,6 +34,10 @@ export class Host {
     if (m.op === 'stop') { if (j) { j.stop = true; j.ac.abort(); } return; }
     if (m.op === 'from') return j ? this.replay(d, j, +m.at || 0) : d.ch.send({ op: 'lost', id: m.id, ep: EP });
     if (m.op === 'teach') { if (m.ep !== EP) return here(); await teach.merge(m.list, d.name); this.onTeach?.(d); return d.ch.send({ op: 'took', id: m.id }); } // 本人が「PCへ送る」を押した時だけ届く。これだけはPCに残す
+    if (m.op === 'web') { // 自分のスマホ（チャットを同じにすると決めた相手）からの検索だけ引き受ける。同じ頼みが2度届いても1回だけ調べる
+      if (m.ep !== EP) return here(); const S = this.webs ??= new Map(); if (S.has(id)) { const r = S.get(id); return r.done && d.ch.send({ op: 'web', id: m.id, r: r.done }); } const e = {}; S.set(id, e); setTimeout(() => S.delete(id), 120000);
+      e.done = !d.share ? { note: 'PC側で、このスマホからの検索を許していません（「チャットを同じにする」を入れると使えます）' } : typeof m.q !== 'string' || m.q.length > 200 ? { note: '検索の形が違います' } : this.web ? await this.web.forPhone(m.q, m.want === 3 ? 3 : 2) : { note: 'PCの検索係が動いていません' }; return d.ch.send({ op: 'web', id: m.id, r: e.done });
+    }
     if (m.op !== 'ask') return; if (m.ep !== EP) return here(); if (j) return d.ch.send({ op: 'acc', id: m.id });
     const ms = m.messages; if (!Array.isArray(ms) || !ms.length || ms.length > 60 || !ms.every(x => ['system', 'user', 'assistant'].includes(x?.role) && typeof x.content === 'string') || ms.reduce((a, x) => a + x.content.length, 0) > 120000) return d.ch.send({ op: 'err', id: m.id, m: 'PCが受け取れない形の依頼でした' });
     if ([...this.jobs.values()].filter(x => !x.end).length >= 4) return d.ch.send({ op: 'err', id: m.id, m: 'PCが混み合っています' });

@@ -1,6 +1,7 @@
 // モデルのカタログと、その端末に合う一番強いモデルの選び方。
 // 使えるIDは vendor/model-list.json（WebLLMのprebuiltAppConfigから自動生成）に実在するものだけ。
 // 並び（rank）は「日本語の会話でどれを先に試すか」のこのアプリでの優先順位で、公式の評価値ではない。
+import { need, budget, sizeOf, gpuName, ctxFor } from './memory.js';
 const CHAT = [ // [idの先頭, 表示名, rank, 約ダウンロードGB]
   ['Qwen3.5-9B', 'Qwen3.5 9B', 100, 5.1], ['Qwen3-8B', 'Qwen3 8B', 92, 4.6], ['Qwen3.5-4B', 'Qwen3.5 4B', 86, 2.4], ['Qwen3-4B', 'Qwen3 4B', 80, 2.3],
   ['Qwen3.5-2B', 'Qwen3.5 2B', 72, 1.1], ['Qwen2.5-3B-Instruct', 'Qwen2.5 3B', 68, 1.8], ['Qwen3-1.7B', 'Qwen3 1.7B', 62, 1.0],
@@ -25,12 +26,12 @@ export function setMine(rows) { localStorage.setItem('zero.mine', JSON.stringify
 const cpuRows = role => [...(globalThis.__cpuModels || CPU)[role], ...(role === 'chat' ? mine() : [])].map(m => ({ ...m, role, cpu: true, vram: m.mem }));
 export const rows = (c, role, engine) => engine === 'cpu' ? c.cpu[role] : c[role];
 let cat;
-export async function catalog(f16 = true, list) {
-  if (!list && cat?.f16 === f16) return cat;
+export async function catalog(f16 = true, list, pc = false) { // pc：パソコンでは、公称値ではなく内訳から数えた「最低限これだけあれば動く量」を使う。スマホの上限は公称値に合わせて調べたものなので、そのまま
+  if (!list && cat?.f16 === f16 && cat.pc === pc) return cat;
   const j = list || await (await fetch(new URL('../vendor/model-list.json', import.meta.url))).json(), by = new Map(j.models.map(m => [m.id, m]));
   const q = f16 ? 'q4f16_1-MLC' : 'q4f32_1-MLC';
-  const pick = (rows, role) => rows.map(([p, label, rank, gb]) => { const m = by.get(`${p}-${q}`); return m && { id: m.id, label, rank, gb, vram: m.vram, role, think: /^Qwen3/.test(p) }; }).filter(Boolean);
-  return cat = { cpu: { chat: cpuRows('chat'), code: cpuRows('code'), math: [] }, f16, webllm: j.webllm, chat: pick(CHAT, 'chat'), code: pick(CODE, 'code'), math: pick(MATH, 'math') };
+  const pick = (rows, role) => rows.map(([p, label, rank, gb]) => { const m = by.get(`${p}-${q}`); return m && { id: m.id, label, rank, gb, list: m.vram, w: pc ? m.w : 0, kv: m.kv, tmp: m.tmp, get vram() { return pc && m.w ? need(this, 2048) : m.vram; }, role, think: /^Qwen3/.test(p) }; }).filter(Boolean);
+  return cat = { pc, cpu: { chat: cpuRows('chat'), code: cpuRows('code'), math: [] }, f16, webllm: j.webllm, chat: pick(CHAT, 'chat'), code: pick(CODE, 'code'), math: pick(MATH, 'math') };
 }
 export const find = (c, id) => [...c.chat, ...c.code, ...c.math, ...c.cpu.chat, ...c.cpu.code].find(m => m.id === id);
 
@@ -52,6 +53,7 @@ export async function probe() {
   // パソコンの内蔵GPUは、メモリに載っても遅すぎて使えないことが多い。NVIDIAとApple以外は2B級から始め、速ければ上げる
   // NVIDIAでも、専用メモリの量は教えてもらえない。世代で見当をつける（古い世代は2〜4GBの品が多い。Quadro P1000は4GB）
   const v = out.vendor || '', a2 = out.arch || '', pcMB = /apple/i.test(v) ? out.ram * 1024 * 0.45 : /nvidia/i.test(v) ? (/ampere|lovelace|blackwell|rubin/i.test(a2) ? 5200 : /turing|volta/i.test(a2) ? 3900 : 2700) : Math.max(2400, out.ram * 1024 * 0.16);
+  if (out.gpu && !out.mobile && !/apple/i.test(v)) { out.name = gpuName(); const s = sizeOf(out.name); if (s && (!/nvidia/i.test(v) || /nvidia|quadro|rtx|gtx/i.test(out.name))) out.vram = s; }
   out.budget = !out.gpu ? 0 : Math.round(out.mobile ? out.ram * 1024 * 0.275 : pcMB);
   return out;
 }
@@ -89,7 +91,9 @@ export function success(tps) { // 安定して速ければ、次の起動で一�
   if (t.good >= 12 && (t.up || 1) < 1.6 && !t.cap) { t.up = Math.round(((t.up || 1) + 0.15) * 100) / 100; t.good = 0; }
   ls.set('tune', t);
 }
-export function limit(dev) { const t = ls.get('tune', {}); return Math.min(dev.budget * (t.up || 1), t.cap ?? Infinity); }
+// 専用メモリの量が分かっている時は、そこから画面の分だけを引く。人が選んだ量（gpuMem）が優先
+export const vramOf = dev => dev.mobile || !dev.gpu ? 0 : ls.get('gpuMem', {}).gb || dev.vram || 0;
+export function limit(dev) { const t = ls.get('tune', {}), g = vramOf(dev); if (g) return Math.min(budget(g, ls.get('gpuMem', {}).alone), t.cap ?? Infinity); return Math.min(dev.budget * (t.up || 1), t.cap ?? Infinity); }
 export function recommend(rows, dev, margin = 1) { const lim = limit(dev), ok = rows.filter(m => m.vram * margin <= lim); return (ok.length ? ok : rows.filter(m => m.vram <= (ls.get('tune', {}).cap ?? Infinity))).sort((a, b) => ok.length ? b.rank - a.rank : a.vram - b.vram)[0] || null; }
 export function below(rows, m) { return rows.filter(x => x.vram < m.vram).sort((a, b) => b.rank - a.rank)[0] || null; }
 // どちらで動かすか。スマホのGPUは、対応と出ていても読み込みや回答の途中で落ちることがあるので、
@@ -120,10 +124,11 @@ export function plan(c, dev, prefs = {}) {
   // コード用は余裕を多めに取る（コードは長く書かせるので）。iPhone 15級では0.5B、強い端末では自動で上がる
   const code = prefs.code === 'none' ? null : chosen(c.code, prefs.code) || recommend(c.code, dev, 1.25);
   const math = prefs.math ? chosen(c.math, prefs.math) : null;
+  if (!dev.mobile && c.pc && !ls.get('tune', {}).smallCtx) return { engine: 'gpu', chat, code: code && (code.vram <= lim || code.id === prefs.code) ? code : null, math, ctx: chat ? ctxFor(chat, lim, !!vramOf(dev)) : 4096 };
   const slack = chat ? lim / chat.vram : 1;
   return { engine: 'gpu', chat, code: code && (code.vram <= lim || code.id === prefs.code) ? code : null, math, ctx: ls.get('tune', {}).smallCtx ? 2048 : !dev.mobile || (slack >= 1.4 && ls.get('tune', {}).gpuOk) ? 4096 : 2048 };
 }
 export const downloaded = () => ls.get('have', []);
 export const markDownloaded = (id, on = true) => ls.set('have', on ? [...new Set([...downloaded(), id])] : downloaded().filter(x => x !== id));
 // 作りが変わる前の「落ちた記録」は、今の版には当てはまらないので消す
-{ const t = ls.get('tune', {}); if (t.v !== 2) ls.set('tune', { v: 2 }); }
+{ const t = ls.get('tune', {}); if (t.v !== 2 && t.v !== 3) ls.set('tune', { v: 3 }); else if (t.v === 2) { const pc = typeof matchMedia === 'function' && !matchMedia('(pointer:coarse)').matches; ls.set('tune', pc ? { v: 3, tps: t.tps, gpuOk: t.gpuOk } : { ...t, v: 3 }); } }
