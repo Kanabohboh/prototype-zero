@@ -2,6 +2,7 @@
 import * as db from './db.js'; import * as lib from './library.js'; import * as cas from './cassette.js'; import * as st from './stores.js';
 import * as F from './files.js'; import { runTools, looksWordProblem, evaluate, fmt, normalizeNumbers } from './tools.js';
 import { wikiQuery, wikiSearch, firstSentences } from './wiki.js'; import * as teach from './teach.js'; import { build, systemOf, echoes, same, greeting, CORE } from './context.js';
+import * as mk from './canvas/maker.js';
 import { norm, uid, clip, estTokens, cutToTokens, terms, canThink , toYou } from './text.js';
 
 // 話を共有しているだけか。「〜のコツ」「〜の違い」のように名詞で止めた質問は、質問として扱う
@@ -43,7 +44,7 @@ export function customize(html, ask) {
   return { html: html.replace(CFG, (_, a, b, z) => a + JSON.stringify(c, null, 1).replace(/</g, '\\u003c') + z).replace(/<title>[^<]*<\/title>/, `<title>${String(c.title).replace(/[<&]/g, '')}</title>`), notes };
 }
 
-const trimLoop = s => { // 小さいモデルが同じ言葉を繰り返し始めたら止める
+export const trimLoop = s => { // 小さいモデルが同じ言葉を繰り返し始めたら止める
   if (s.length < 120) return -1; for (const n of [12, 24, 48, 90]) { const t = s.slice(-n); if (t.trim().length < 4) continue; let c = 0, p = s.length - n; while (p >= 0 && s.slice(p, p + n) === t) { c++; p -= n; } if (c >= (n < 20 ? 6 : 4)) return p + n * 2; } return -1;
 };
 export const clean = s => s.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/^[\s\S]*<\/think>/, '').replace(/^\s*(ゼロ|アシスタント|assistant)\s*[:：]\s*/i, '').replace(/<\|[^|]*\|>/g, '').replace(/^\s+/, '');
@@ -65,7 +66,7 @@ export class Agent {
   async status() {
     const all = (await cas.list()), on = all.filter(c => c.on), off = all.filter(c => !c.on), name = c => `「${c.name}」（${c.n}項目）`, pc = this.b.pc?.on, here = pc ? 'このスマホ' : 'この端末';
     const text = on.length ? `はい、使えています。${here}に今差しているカセットは、${on.map(name).join('、')}です。話の内容に合う項目がある時だけ使い、使った時は返事の下に「参照：」と出ます。` : off.length ? `入ってはいますが、今は切ってあります（${off.map(name).join('、')}）。設定の「カセット」でスイッチを入れると使えます。` : `カセットは使えますが、${here}にはまだ1つも差していません。設定の「カセット」で「ファイルを読み込む」を押して選ぶと使えます。カセットは端末ごとに入れます。`;
-    const facts = `カセット（性格と知識を足すファイル）の機能は使える。${on.length ? `今差しているのは${on.map(name).join('、')}` : '今は1つも差していない。設定の「カセット」から入れられる'}。話に合う項目があった時だけ「手元のメモ」として届く。覚えたことは「蓄え」に残る。${pc ? 'スマホからPCの中のモデルを使っていて、チャットはPCと同じになる。' : ''}${this.web()?.ready() && this.set.web !== false ? 'ウェブ検索は使えて、要る時はアプリが先に調べて結果を渡す。結果が渡されていない時は、調べたふりをしない。' : 'ウェブ検索は今は使えない（オフラインか、回数の上限か、設定で切ってある）。'}モデルの変更、カセット、蓄え、追加学習、PCとスマホの連携は、アプリの設定にある`;
+    const facts = `カセット（性格と知識を足すファイル）の機能は使える。${on.length ? `今差しているのは${on.map(name).join('、')}` : '今は1つも差していない。設定の「カセット」から入れられる'}。話に合う項目があった時だけ「手元のメモ」として届く。覚えたことは「蓄え」に残る。${pc ? 'スマホからPCの中のモデルを使っていて、チャットはPCと同じになる。' : ''}${this.web()?.ready() && this.set.web !== false ? 'ウェブ検索は使えて、要る時はアプリが先に調べて結果を渡す。結果が渡されていない時は、調べたふりをしない。' : 'ウェブ検索は今は使えない（オフラインか、回数の上限か、設定で切ってある）。'}ゲーム、アプリ、クイズ、スライド、HTMLのページは、「○○を作って」と言われれば作れて、作ったら実際に動かして確かめ、「キャンバス」の画面で開ける。モデルの変更、カセット、蓄え、追加学習、PCとスマホの連携は、アプリの設定にある`;
     return { on, text, facts };
   }
   // 会話用の頭脳が、自分で考えられる大きさか（まだ読み込んでいなくても分かる範囲で）
@@ -73,21 +74,23 @@ export class Agent {
   constructor({ brains, settings, onEvent, web }) { this.b = brains; this.web = web || (() => null); this.set = settings; this.ev = onEvent || (() => {}); }
 
   // ch: {id}, history: 直前までの発言, text: 今の発言, files: 今回添付, chatFiles: このチャットのファイル, on(msg): 表示更新
-  async respond({ chat, history, text, files = [], chatFiles = [], on, signal, again = false }) {
+  async respond({ chat, history, text, files = [], chatFiles = [], on, signal, again = false, focus = null }) {
     const msg = { id: uid(), chat, role: 'assistant', text: '', t: Date.now(), chips: [], notes: [], refs: [], files: [] };
     const t0 = Date.now(), up = () => on(msg), say = t => { msg.text = t; up(); return msg; };
     const lastA = [...history].reverse().find(m => m.role === 'assistant')?.text || '';
     const prevCode = history.slice(-2).some(m => m.role === 'assistant' && (m.role2 === 'code' || /```/.test(m.text) || m.files?.length));
-    const code = isCodeAsk(text, prevCode) || files.some(f => F.isCode(f.name));
+    // 作品（キャンバス）の話か。make：新しく作るもの。work：今見ている、または直前に作ったHTML
+    const make = files.length ? '' : mk.makeKind(text), lastId = [...history].reverse().find(m => m.role === 'assistant')?.files || [], work = files.length ? null : (focus && chatFiles.find(f => f.id === focus)) || chatFiles.filter(f => lastId.includes(f.id) && /\.html?$/i.test(f.name)).at(-1) || null;
+    const touch = work && !make && text.length < 400 && !st.isQuestion(text) && mk.TOUCH.test(text) && !/^(ありがと|いいね|すごい|了解|おk|ok)/i.test(text), code = isCodeAsk(text, prevCode) || /^(html|game|app)$/.test(make) || files.some(f => F.isCode(f.name));
 
     // 0. 命に関わる言葉には、小さいモデルに任せず、決まった言葉で人につなぐ（窓口は厚生労働省「まもろうよ こころ」掲載のもの）
     if (/(死にたい|しにたい|消えたい|消えてしまいたい|自殺したい|自殺する|生きていたくない|生きるのをやめ|死のうと)/.test(text) && !/(歌詞|小説|台本|セリフ|曲|作品|翻訳)/.test(text)) return say('話してくれてありがとうございます。そこまで苦しいのですね。\n\n今、自分を傷つけてしまいそうな状況ですか？ もしそうなら、ひとりでいないで、近くの人か119番に助けを求めてください。\n\n私はスマホの中のAIなので、あなたのそばには行けません。人と話せる窓口があります。どちらも無料で、24時間つながります。\n\n- #いのちSOS：0120-061-338\n- よりそいホットライン：0120-279-338\n\nここで話を続けても大丈夫です。何があったか、聞かせてもらえますか？');
 
     // 1. 端末の外の話・できないことは、できないと先に言う
-    if (/(画像|絵|イラスト|写真|ロゴ|動画|アニメーション動画)を?(生成|作って|描いて|かいて)/.test(text) && !code) return say('画像や動画は作れません。小さい頭脳をスマホの中だけで動かしているためです。文章や表、図の代わりになるHTMLページなら作れます。');
+    if (/(画像|絵|イラスト|写真|ロゴ|動画|アニメーション動画)を?(生成|作って|描いて|かいて)/.test(text) && !code && !make) return say('画像や動画は作れません。小さい頭脳をスマホの中だけで動かしているためです。文章や表、図の代わりになるHTMLページなら作れます。');
 
     // 2. 決まった答えは道具で
-    const plain = text.length <= 220 && !files.length;
+    const plain = text.length <= 220 && !files.length && !make && !touch;
     const parts = plain ? text.split(/(?<=[。？！?!\n])/).map(s => s.trim()).filter(Boolean) : [];
     let tool = plain && !/```/.test(text) && !(code && MAKE.test(text)) ? runTools(text) : null, rest = '';
     if (parts.length > 1 && plain && !code) { const hit = parts.map(p => runTools(p)), i = hit.findIndex(Boolean); if (i >= 0) { const o = parts.filter((_, j) => j !== i).join(''); if (o.replace(/[。？！?!\s]/g, '').length > 7 && !hit.some((h, j) => h && j !== i)) { tool = hit[i]; rest = o; } } }
@@ -100,7 +103,7 @@ export class Agent {
     }
 
     // 3. 覚える・直す
-    const ex = again ? null : st.extract(text, { lastAssistant: lastA });
+    const ex = again || make || touch ? null : st.extract(text, { lastAssistant: lastA });
     if (ex) {
       if (ex.mode === 'save') {
         const r = await st.add(ex.text, { kind: ex.kind, src: 'user', wrong: ex.wrong }); const k = st.KINDS[r.item.kind];
@@ -135,14 +138,19 @@ export class Agent {
     if (nm && /^((あなた|君|きみ|お前|おまえ|ゼロ|キミ|ここ|これ)(は|って|なら|で|に)?、?)?(何|なに)(が|を|か)?(できる|出来る|してくれる|頼める)/.test(nm)) return say('正確にできるのは、計算・割合・単位の変換・日付の計算・タイマー、言われたことを覚えて思い出すこと、ファイルの置き換えや編集、カセットに入っているアプリやコードを出すことです。\n\n雑談や質問にも答えますが、中のモデルが小さいので、事実は間違えることがあります。');
 
     // 5. ファイルの編集
+    if (work && !make && text.length < 80 && mk.ASK_LOOK.test(text) && !/直して/.test(text)) return mk.lookAt({ msg, up, f: work, signal });
+    if (touch && !files.length) return this.edit({ target: work, text, msg, say, up, signal, chat });
     const target = files[0] || (F.wantsEdit(text) && [...chatFiles].sort((a, b) => b.at - a.at)[0]);
     if (target && F.wantsEdit(text)) return this.edit({ target, text, msg, say, up, signal, chat });
     if (files.length && /(要約|まとめて|何が書|どんな内容|概要)/.test(text) && target.text.length > 1800) return this.summarize({ target, text, msg, up, signal, say });
 
     const act = await cas.active(); for (const a of act) if (a.blocked.length) msg.blocked = [...(msg.blocked || []), ...a.blocked.map(b => ({ ...b, lib: a.lib.name }))];
 
-    // 6. カセットの完成品・検証済みコードがあれば、書き直さずそのまま出す
-    if (code && MAKE.test(text) && !files.length && act.length) { const r = await this.deliver({ text, act, msg, up, chat }); if (r) return r; }
+    // 6. 作品づくり。スライドとクイズはゼロ語で書く。ゲームとアプリは、カセットに合う完成品が無ければゼロ語で書く
+    if (make && make !== 'html' && !again && /game|app/.test(make) && act.length) { const r = await this.deliver({ text, act, msg, up, chat }); if (r) return r; }
+    if (make && make !== 'html') { let found = ''; if (make === 'slides' && wantsWeb(text) && this.set.web !== false && this.web()?.ready() && this.thinks()) found = (await this.lookup({ text, kind: wantsWeb(text), history, msg, up, signal, known: false }))?.text || ''; const r = await mk.make(this, { kind: make, text, msg, up, signal, chat, history, found }); if (r) return r; msg.text = ''; msg.notes.push('ゼロ語ではうまく書けなかったので、ふつうのHTMLで作ります。'); }
+    // カセットの完成品・検証済みコードがあれば、書き直さずそのまま出す
+    if (code && (!make || make === 'html') && MAKE.test(text) && !files.length && act.length) { const r = await this.deliver({ text, act, msg, up, chat }); if (r) return r; }
 
     // 7. 資料集め
     let extra = '', refs = [], brainRole = code ? 'code' : 'chat';
@@ -175,9 +183,9 @@ export class Agent {
     if (brain && this.b.pc?.on && brain.kind !== 'pc') msg.notes.push('PCが見つからないので、この端末のモデルで答えています。');
     if (!brain) { const best = refs[0]; if (best) { msg.refs = refs.map(r => ({ lib: r.lib, name: r.libName, h: r.h, n: r.n })); return say(`頭脳（モデル）がまだ入っていないので、カセットの該当する所をそのまま出します。\n\n**${best.h}**\n\n${best.text}`); } return say((msg.lead ? msg.lead + '\n\n' : '') + '頭脳（モデル）がまだ読み込まれていないので、自由な会話はまだできません。計算・日付・単位変換・タイマー・記憶・ファイルの置き換え編集は今でも使えます。モデルは設定から選べます。'); }
     if (code && brain.role !== 'code' && brain.kind !== 'over') msg.notes.push((brain.kind === 'pc' ? 'PCに' : '端末に') + 'コード用モデルが入っていないので、会話用モデルとカセットで答えています。');
-    const lite = liteOf(brain); if (lite && shareOnly) extra = ''; // 小さい頭脳は細かい指示文をそのまま言い返しやすいので、渡さない
-    if (lite && !code && /^この件の資料/.test(extra)) extra = ''; if (lite && code) extra = '動くコードを、省略せずに1つ書いてください。';
-    const out = lite === 'over' ? 256 : brain.kind === 'cpu' ? (code ? 640 : 340) : lite === 'free' ? (code ? (brain.ctx >= 4096 ? 1500 : 800) : brain.ctx >= 4096 ? 900 : 500) : lite === 'mid' ? (code ? (brain.ctx >= 4096 ? 1500 : 800) : 420) : code ? (brain.ctx >= 4096 ? 1500 : 800) : brain.ctx >= 4096 ? 700 : 420;
+    const doc = !!make, lite = liteOf(brain); if (lite && shareOnly) extra = ''; // 小さい頭脳は細かい指示文をそのまま言い返しやすいので、渡さない
+    if (lite && !code && /^この件の資料/.test(extra)) extra = ''; if (lite && code) extra = '動くコードを、省略せずに1つ書いてください。'; if (doc) extra = mk.HTML_ASK;
+    const out = doc && lite !== 'over' ? Math.min(brain.kind === 'cpu' ? 1100 : 4200, Math.floor(brain.ctx * .55)) : lite === 'over' ? 256 : brain.kind === 'cpu' ? (code ? 640 : 340) : lite === 'free' ? (code ? (brain.ctx >= 4096 ? 1500 : 800) : brain.ctx >= 4096 ? 900 : 500) : lite === 'mid' ? (code ? (brain.ctx >= 4096 ? 1500 : 800) : 420) : code ? (brain.ctx >= 4096 ? 1500 : 800) : brain.ctx >= 4096 ? 700 : 420;
     // 手当てや毒のように、言い換えを間違えると危ない項目は、小さいモデルに書き直させず、カセットの文をそのまま出す
     const risky = !code && lite && lite !== 'free' && !files.length && refs[0]?.fit >= .5 && /119番|有毒|応急|受診|病院へ/.test(refs[0].text) && refs[0];
     if (risky) { msg.refs = [{ lib: risky.lib, name: risky.libName, h: risky.h, n: risky.n }]; msg.notes.push('大事な内容なので、カセットの文をそのまま出しています。'); return say(risky.text.replace(/^(キーワード|#+).*\n/gm, '').trim()); }
@@ -191,6 +199,10 @@ export class Agent {
     const req = { messages: p.messages, max: shareOnly && brainRole === 'chat' && lite !== 'free' ? 180 : out + room, think: deep || undefined, temperature: code ? 0.25 : again ? 0.85 : lite === 'free' ? 0.7 : lite ? 0.5 : 0.6, signal }, opt = code || /(ルール|指示|カセット|あなた|きみ|君|ゼロ)/.test(text) ? {} : { rules, user: text, prior: (lite ? history : []).slice(-6).map(m => m.text) };
     // 指示文をそのまま言い返し始めたら捨てて、前置きも前の会話も外して言い直す（2回まで。最後は出たものをそのまま見せる）。小さいモデルは、前の自分の返事や相手の言葉をそのまま写すこともある
     for (let n = 0, r = await this.stream(brain, req, msg, up, { ...opt, room }); r === null; n++) { msg.text = msg.lead || ''; r = await this.stream(brain, { ...req, think: undefined, max: out, messages: [lite && !n ? p.messages[0] : { role: 'system', content: 'あなたは親切な日本語のAIアシスタントです。' }, { ...p.messages.at(-1) }], temperature: n ? 1 : 0.75 }, msg, up, n ? {} : opt); }
+    // HTMLを書いた時は、切れていたら続きを書かせ、1つのファイルにまとめて、実際に動かして確かめる
+    if (code && !msg.stopped && !msg.error && /`{3,}\s*(html?|xml|svg)?[^\n]*\n\s*(<!doctype|<html|<body|<canvas|<div|<svg|<style|<script)/i.test(msg.text)) {
+      if (msg.cut) await mk.finish(this, brain, { msg, up, ask: text, signal }); const g = mk.gather(msg.text); if (g && (doc || /<!doctype|<html|<script|<canvas/i.test(g.html))) { const name = (g.html.match(/<title>([^<]{1,40})<\/title>/i)?.[1] || clip(text.replace(/(を|の)?(作って|つくって|書いて).*$/, ''), 24)).replace(/[\\/:*?"<>|\n]/g, '').trim() || '作品', f = await F.save(chat, name + '.html', g.html, { made: true }); msg.files = [f.id]; msg.text = (msg.lead ? msg.lead + '\n\n' : '') + (g.rest.replace(msg.lead || '', '').trim() || `「${name}」を作りました。`); if (msg.cut) msg.notes.push('最後まで書ききれなかったかもしれません。'); delete msg.cut; up(); await mk.prove(this, { msg, up, f, ask: text, signal, chat, brain }); }
+    }
     // 前の返事と一字一句同じ文（決まり文句の使い回し）は落とす。次の文脈にも残さない
     if (lite && !code && !msg.stopped) { const old = new Set(history.filter(m => m.role === 'assistant').slice(-6).flatMap(m => m.text.match(/[^。！？!?\n]+[。！？!?]*/g) || []).map(x => x.trim()).filter(x => x.length >= 8)), keep = (msg.text.match(/[^。！？!?\n]+[。！？!?]*\n*/g) || []).filter(x => !old.has(x.trim())); if (keep.length && keep.join('').trim().length >= 4) { msg.text = keep.join('').trim(); up(); } }
     if (!ex && !code && !again && !msg.stopped && !msg.error && lite !== 'cpu' && lite !== 'small' && lite !== 'over') this.later = { text, id: msg.id, chat };
@@ -294,7 +306,8 @@ export class Agent {
     if (h.kind === '完成品') {
       const f = await F.save(chat, h.file || 'app.' + (body[1] || 'txt'), codeText, { made: true, config: CFG.test(codeText) }); msg.files = [f.id];
       const intro = h.text.slice(0, h.text.indexOf('```')).trim(); const html = /\.html$/.test(f.name);
-      msg.text = `「${title}」を用意しました。${notes.length ? notes.join('、') + 'しています。' : ''}${html ? 'プレビューで動かせます。' : ''}\n\n${intro}${f.config ? '\n\n「色を緑にして」「題名を「○○」にして」「項目に「評価」を追加して」のように言えば、その場で直します。' : ''}`.trim();
+      msg.text = `「${title}」を用意しました。${notes.length ? notes.join('、') + 'しています。' : ''}${html ? '「開く」で動かせます。' : ''}\n\n${intro}${f.config ? '\n\n「色を緑にして」「題名を「○○」にして」「項目に「評価」を追加して」のように言えば、その場で直します。' : ''}`.trim();
+      if (html) { up(); await mk.prove(this, { msg, up, f, ask: text, chat, brain: null }); }
     } else msg.text = h.text.trim();
     up(); return msg;
   }
@@ -314,19 +327,24 @@ export class Agent {
   }
 
   async edit({ target, text, msg, say, up, signal, chat }) {
+    if (mk.sourceOf(target.text)) { // ゼロ語で作ったものは、短い元の文だけを直して組み立て直す
+      const r = await mk.rework(this, { target, text, msg, up, signal }); delete msg.status; if (!r.html) { if (r.stopped) msg.stopped = true; return say(r.say); } const f = await F.save(chat, r.name ? r.name.replace(/[\\/:*?"<>|]/g, '').slice(0, 40) + '.html' : target.name, r.html, { made: true, zl: target.zl, from: target.id }); msg.files = [f.id]; if (r.dropped) msg.notes.push(`書き方が合わなかった${r.dropped}行は、外しました。`); await mk.prove(this, { msg, up, f, ask: text, signal, chat, brain: null }); return say(`${r.note}${r.trial ? '\n\n' + mk.trialText(r.trial) + '。' : ''}`);
+    }
+    let cz = null, m = null;
     const done = async (next, note) => {
       const d = F.diff(target.text, next); if (!d.plus && !d.minus) return say('変わる所がありませんでした。直したい所をもう少し具体的に教えてください。');
-      const f = await F.save(chat, target.name, next, { from: target.id, config: CFG.test(next) }); await F.index(f); msg.files = [f.id]; msg.diff = { from: target.id, to: f.id, plus: d.plus, minus: d.minus }; return say(`${note}\n\n元のファイル名のまま受け取れます。何を変えたかは差分で確かめてください。`);
+      const f = await F.save(chat, target.name, next, { from: target.id, config: CFG.test(next) }); await F.index(f); msg.files = [f.id]; if (/\.html?$/i.test(f.name)) { const b = cz || m || this.b.over ? null : await this.b.forRole('code').catch(() => null), z = await mk.prove(this, { msg, up, f, ask: text, signal, chat, brain: b, judge: false, from: target.id }); f.id = z.id; f.text = z.text; } msg.diff = { from: target.id, to: f.id, plus: d.plus, minus: d.minus }; return say(`${note}\n\n元のファイル名のまま受け取れます。何を変えたかは差分で確かめてください。`);
     };
-    const cz = CFG.test(target.text) && customize(target.text, text); if (cz) return done(cz.html, cz.notes.join('、') + 'しました。');
-    const m = F.mechanicalEdit(target.text, text); if (m?.error) return say(m.error); if (m) return done(m.text, m.note);
+    let trouble = ''; if (/\.html?$/i.test(target.name) && /(動かない|動かん|押せ|押しても|反応|おかしい|バグ|エラー|直して)/.test(text)) { msg.status = '動かして、おかしい所を探しています'; up(); const r = await mk.check(target.text, { signal }), ps = mk.problems(r, target.text).slice(0, 5); delete msg.status; if (ps.length) trouble = `\n\n動かしたら見つかったこと：\n${ps.map(p => '- ' + p.t).join('\n')}`; }
+    cz = CFG.test(target.text) && customize(target.text, text); if (cz) return done(cz.html, cz.notes.join('、') + 'しました。');
+    m = F.mechanicalEdit(target.text, text); if (m?.error) return say(m.error); if (m) return done(m.text, m.note);
     const isC = F.isCode(target.name), brain = await this.b.forRole(isC ? 'code' : 'chat').catch(() => null);
     if (!brain) return say('この直し方はモデルが必要ですが、まだ読み込まれていません。「「A」を「B」に変えて」「3行目を消して」のような指示なら、今でも正確に直せます。');
     const L = target.text.split('\n'), roomTok = Math.floor(brain.ctx * .34); let a = 0, b = L.length;
     if (estTokens(target.text) > roomTok) { const l = await db.get('libs', 'file:' + target.id); const h = l && (await lib.search(l, text, 1))[0]; if (!h) return say('長いファイルなので、直したい所を関数名や見出し、書いてある言葉で教えてください。'); a = h.from - 1; b = h.to; while (estTokens(L.slice(a, b).join('\n')) > roomTok) b--; msg.notes.push(`長いファイルなので、関係のありそうな ${a + 1}〜${b}行目だけを直しました。`); }
     const part = L.slice(a, b).join('\n'), ext = target.name.split('.').pop();
     msg.status = `${target.name} を編集中`; msg.role2 = isC ? 'code' : 'chat'; msg.model = brain.label; up();
-    const s = await this.ask(isC ? 'code' : 'chat', [{ role: 'system', content: `ファイル「${target.name}」の一部を、指示の通りに直す係です。直した後の全文を \`\`\`${ext} のコードブロック1つだけで返します。指示にない所は一字も変えません。説明は書きません。` }, { role: 'user', content: `指示：${text}\n\n\`\`\`${ext}\n${part}\n\`\`\`` }], { max: Math.min(brain.ctx - Math.ceil(estTokens(part) * 1.1) - 260, Math.ceil(estTokens(part) * 1.6) + 200), signal });
+    const s = await this.ask(isC ? 'code' : 'chat', [{ role: 'system', content: `ファイル「${target.name}」の一部を、指示の通りに直す係です。直した後の全文を \`\`\`${ext} のコードブロック1つだけで返します。指示にない所は一字も変えません。説明は書きません。` }, { role: 'user', content: `指示：${text}${trouble}\n\n\`\`\`${ext}\n${part}\n\`\`\`` }], { max: Math.min(brain.ctx - Math.ceil(estTokens(part) * 1.1) - 260, Math.ceil(estTokens(part) * 1.6) + 200), signal });
     delete msg.status; const nb = s?.match(/```[^\n]*\n([\s\S]*?)\n?```/)?.[1]; if (signal?.aborted) { msg.stopped = true; return say('（停止しました。ファイルは変えていません）'); }
     if (nb == null || nb.length < part.length * .4 && !/消|削|短/.test(text)) return say('うまく直せませんでした。ファイルは変えていません。直したい所を「「A」を「B」に変えて」の形で言ってもらえると、正確に直せます。');
     const next = [...L.slice(0, a), nb, ...L.slice(b)].join('\n'), bad = F.sanity(target.name, target.text, next); if (bad) return say(`直した結果が壊れていそうなので、渡すのをやめました（${bad}）。元のファイルはそのままです。範囲をせまくしてもう一度試してください。`);

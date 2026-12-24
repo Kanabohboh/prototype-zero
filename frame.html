@@ -1,12 +1,11 @@
 <!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'">
-<meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block}</style></head><body><script>
-// 並列計算のためにページが「隔離」されている時の、生成したHTMLの置き場（隔離中は preview.html を直接は開けない）。
-// 受け取ったHTMLは、この中のさらに内側の枠（sandbox・別オリジン扱い・通信禁止）でだけ動かす。この枠自身は何も実行しない
-(function(){var shim='<script>(function(){var S=function(){var m=new Map();return{getItem:function(k){k=String(k);return m.has(k)?m.get(k):null},setItem:function(k,v){m.set(String(k),String(v))},removeItem:function(k){m.delete(String(k))},clear:function(){m.clear()},key:function(i){return Array.from(m.keys())[i]||null},get length(){return m.size}}};["localStorage","sessionStorage"].forEach(function(n){var s=S();try{Object.defineProperty(window,n,{get:function(){return s},configurable:true})}catch(e){}});parent.postMessage({alive:1},"*")})()<\/script>';
-var inner;addEventListener('message',function(e){
-if(inner&&e.source===inner.contentWindow){if(e.data&&e.data.alive)parent.postMessage({alive:1},location.origin);return}
-if(inner||e.source!==parent||e.origin!==location.origin||!e.data||typeof e.data.html!=='string')return;
-var h=e.data.html,add=document.querySelector('meta[http-equiv]').outerHTML+shim;h=/<head[^>]*>/i.test(h)?h.replace(/<head[^>]*>/i,function(x){return x+add}):/<html[^>]*>/i.test(h)?h.replace(/<html[^>]*>/i,function(x){return x+'<head>'+add+'</head>'}):'<!doctype html><head>'+add+'</head>'+h;
-inner=document.createElement('iframe');inner.setAttribute('sandbox','allow-scripts allow-forms');inner.srcdoc=h;document.body.appendChild(inner)});parent.postMessage({ready:1},location.origin)})();
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block;background:#fff}</style></head><body><script>
+// ゼロが作ったHTMLの置き場。受け取ったHTMLは、この中のさらに内側の枠（sandbox・別オリジン扱い・通信禁止）でだけ動かす。
+// この枠自身は何も実行せず、内側からの知らせを外へ渡すだけ
+(function(){var inner,O=location.origin;addEventListener('message',function(e){
+if(inner&&e.source===inner.contentWindow){if(e.data&&e.data.cv)parent.postMessage({cv:e.data.cv},O);return}
+if(inner||e.source!==parent||e.origin!==O||!e.data||typeof e.data.html!=='string')return;
+inner=document.createElement('iframe');inner.setAttribute('sandbox','allow-scripts allow-forms'+(e.data.view?' allow-modals allow-pointer-lock':''));inner.srcdoc=e.data.html;document.body.appendChild(inner);inner.onload=function(){try{inner.focus()}catch(x){}}});
+parent.postMessage({ready:1},O)})();
 </script></body></html>

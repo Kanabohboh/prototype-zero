@@ -52,6 +52,7 @@
 | `js/library.js` | 長い文書の分割・圧縮・索引・取り出し |
 | `js/cassette.js` | カセットの差し替えと、安全のための検査 |
 | `js/context.js` | 文脈（2048〜4096）の組み立て |
+| `js/canvas/` | キャンバスと作品づくり。ゼロ語、試遊、ゼロの目、腕前帳（くわしくは `docs/zero-language.md`） |
 | `js/models.js` | 端末の見積もり、モデル選び、落ちた時の記録（モデルは勝手に変えない） |
 | `js/brain/` | 頭脳の差し替え口（`brain.js`）と、WebLLM・オーバーモデルの実装 |
 | `js/link/` | PCとスマホの連携（`wire.js` 通信と暗号、`host.js` PC側、`client.js` スマホ側、`sync.js` チャットを両方で同じにする係、`web.js` PCの検索係（別配布の `zero-search`）への窓口、`view.js` 画面） |
