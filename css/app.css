@@ -163,3 +163,5 @@ body.side{--side:272px}body.side #bNew{display:none}body.side #drawer{width:272p
 }
 body.saver{--side:0px}
 @media (prefers-reduced-motion:reduce){.status,.live .body::after{animation:none}}
+
+.stuck{max-width:760px;width:100%;margin:0 auto 10px;padding:12px 14px;border-radius:16px;background:var(--s2);box-sizing:border-box;font-size:14px;color:var(--ink)}.stuck p{margin:0 0 10px;line-height:1.6}.stuck .row{margin:0}

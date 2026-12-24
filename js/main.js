@@ -5,7 +5,7 @@ import { uid, esc, clip, norm, estTokens, canThink } from './text.js'; import { 
 export const app = { chat: null, msgs: [], files: new Map(), pending: [], settings: { wikiAuto: true, tts: true, voice: false }, dev: {}, cat: null, plan: {}, run: null };
 const log = $('#log'), empty = $('#empty'), scroll = $('#scroll'), input = $('#input'), wrap = $('#avatarWrap');
 const avatar = startAvatar($('#avatar'));
-export const brains = app.brains = new Brains({ onState: s => { app.bs = s; paintState(); if (s.slow) toast(`この端末では ${s.slow} は遅めです。設定の「モデル」で一段軽いものを選べます`); if (s.up) toast(`この端末なら、もう一段かしこい ${s.up} も動きそうです。設定の「モデル」から選べます`); if (s.s === 'ready') setTimeout(() => agent.prewarm(), 60); } });
+export const brains = app.brains = new Brains({ onState: s => { app.bs = s; paintState(); if (s.stuck) showStuck(s.stuck); else if (s.s === 'ready') hideStuck(); if (s.noCode) toast(`${s.noCode} はメモリに載らないので、会話用の ${s.model} で答えます`); if (s.slow) toast(`この端末では ${s.slow} は遅めです。設定の「モデル」で一段軽いものを選べます`); if (s.up) toast(`この端末なら、もう一段かしこい ${s.up} も動きそうです。設定の「モデル」から選べます`); if (s.s === 'ready') setTimeout(() => agent.prewarm(), 60); } });
 export const agent = app.agent = new Agent({ brains, web: () => app.web, settings: app.settings, onEvent: e => { if (e.type === 'timer') armTimers(); if (e.type === 'over' && e.stats.n > 1) import('./over.js').then(o => o.record(e.stats)); } });
 
 /* ---------- PCとスマホの連携（js/link/） ---------- */
@@ -21,7 +21,7 @@ export async function pairWith(text, onStep) { const s = readLink(text); if (!s)
 /* ---------- 状態の行：今どのモデルで答えているか・何を差しているか ---------- */
 export async function paintState() {
   const s = app.bs || { s: 'none' }, role = { chat: '会話用', code: 'コード用', math: '計算用', over: 'オーバーモデル' }[s.role] || '';
-  const label = s.s === 'load' ? `${s.model} を読み込み中 ${Math.round((s.p || 0) * 100)}%` : s.s === 'over' ? `オーバーモデル ${s.model}` : s.s === 'unload' ? 'モデルを入れ替え中' : s.s === 'down' ? '一段軽いモデルに切り替え中' : s.model ? `${s.role === 'over' ? 'オーバーモデル ' : s.role === 'chat' ? '' : role + ' '}${s.model}` : 'モデル未読み込み';
+  const label = s.s === 'load' ? `${s.model} を読み込み中 ${Math.round((s.p || 0) * 100)}%` : s.s === 'over' ? `オーバーモデル ${s.model}` : s.s === 'unload' ? 'モデルを入れ替え中' : s.s === 'down' ? `${s.model} を軽い使い方で読み込み直しています` : s.model ? `${s.role === 'over' ? 'オーバーモデル ' : s.role === 'chat' ? '' : role + ' '}${s.model}` : 'モデル未読み込み';
   const cp = pc.on, ps = { ok: pc.info?.chat ? `PC・${pc.info.chat.label}` : 'PC（モデル未準備）', find: 'PCを探しています', away: 'PCが見つかりません' }[pc.state] || 'PC';
   const near2 = host.devs.filter(d => Date.now() - (d.seen || 0) < 90000), hs = host.serving ? `${host.serving.name}に回答中` : host.devs.length ? (near2.length ? `${near2.map(d => d.name).join('、')} 接続中` : host.up ? 'スマホ待ち受け中' : '中継所につないでいます') : '';
   const cs = (await cas.list()).filter(c => c.on).map(c => c.name);
@@ -244,7 +244,7 @@ export async function fetchBrains(want, box) {
     // 端末に置くだけの段階と、メモリに載せる段階を分ける。載せるのは会話用の1つだけ
     const show = (r, i) => (p, x) => { bar.style.width = (p * 100).toFixed(1) + '%'; const mb = x?.match(/(\d+)MB/)?.[1]; t.textContent = `${app.plan[r].label}（${i + 1}/${jobs.length}） ${p < 1 ? Math.round(p * 100) + '%' : x || '100%'}${mb && p < 1 ? `・${mb}MB` : ''}`; };
     for (const [i, r] of jobs.entries()) try { await brains.fetch(r, show(r, i)); } catch (e) { if (r === 'chat') throw e; toast(`${app.plan[r].label} は受け取れませんでした。会話用だけで始めます`); }
-    box.querySelector('h1').textContent = 'メモリに載せています'; const { tried } = await brains.start('chat', (p, x) => { bar.style.width = p * 100 + '%'; t.textContent = `${brains.plan.chat?.label || ''} ${x && !/\[/.test(x) ? x : Math.round(p * 100) + '%'}`; }); app.plan = brains.plan; if (tried.length) toast(`${app.plan.chat.label} に切り替えて動かします`);
+    box.querySelector('h1').textContent = 'メモリに載せています'; const { light } = await brains.start('chat', (p, x) => { bar.style.width = p * 100 + '%'; t.textContent = `${brains.plan.chat?.label || ''} ${x && !/\[/.test(x) ? x : Math.round(p * 100) + '%'}`; }); app.plan = brains.plan; if (light) toast(LIGHT);
     app.box = null; await replan(); app.greet = 'ゼロです。ご用件をどうぞ。'; layout();
   } catch (e) { box.innerHTML = `<h1 style="text-align:center">用意できませんでした</h1><p></p><div class="row"><button class="btn go" data-r>もう一度</button><button class="btn" data-m>別のモデル</button><button class="btn" data-s>モデルなしで使う</button></div>`; box.querySelector('p').textContent = /quota/i.test(e.message) ? '端末の空き容量が足りません。写真や使っていないアプリを整理してから、もう一度試してください。' : (e.net ? '通信が途切れたか、配布元につながりませんでした。' : '') + e.message; box.querySelector('.row').append(Object.assign(document.createElement('button'), { className: 'btn', textContent: '診断をコピー', onclick: copyDiag })); box.querySelector('[data-r]').onclick = () => fetchBrains(want, box); box.querySelector('[data-m]').onclick = () => openSettings('model'); box.querySelector('[data-s]').onclick = () => { app.box = null; app.skip = true; replan(); layout(); }; }
   finally { app.loading = false; lock?.release?.(); }
@@ -256,16 +256,51 @@ export async function importModel(file, onProgress) {
   const c = r.cfg, mbs = Math.round(r.total / 1e6), n = c.dim * c.L, ctx = Math.min(c.ctx || 2048, 2048), kv = Math.round(c.L * c.nkv * c.hd * 8 * ctx / 1e6), row = { id, label: file.name.replace(/\.gguf$/i, '').slice(0, 40), mine: true, rank: n > 80000 ? 80 : 40, gb: +(mbs / 1000).toFixed(2), mem: mbs + kv + 60, ram: 0, ctx, think: c.arch === 'qwen3', tie: true, size: file.size, url: '', note: '自分で入れたモデル' };
   M.setMine([...M.mine(), row]); M.markDownloaded(id); Object.assign(app.settings.models ||= {}, { engine: 'cpu', cpuChat: id }); await db.kset('settings', app.settings); await replan(); if (brains.cur) { await brains.free(); } await brains.start('chat', onProgress); await replan(); return row;
 }
+// 載らなかった・落ちた時の知らせ。モデルは勝手に変えず、どうするかをここで選んでもらう（app.stuck）
+const LIGHT = 'モデルはそのままで、メモリを減らした使い方にしました';
+export function hideStuck() { app.stuck?.remove(); app.stuck = null; }
+export function showStuck({ model: m, role = 'chat', phase, nogpu, over }) {
+  hideStuck(); if (pc.on || app.box || app.picking || role !== 'chat' && !over) return; const small = !over && !m.cpu && !nogpu && app.plan.ctx > 2048;
+  const d = app.stuck = el(`<div class="stuck" role="status"><p></p><div class="row"><button class="btn go" data-a="same">同じモデルでもう一度</button>${small ? '<button class="btn" data-a="small">覚える会話を短くして試す</button>' : ''}<button class="btn" data-a="pick">${over ? '通常のモデルに戻す' : '別のモデルを選ぶ'}</button></div></div>`);
+  d.querySelector('p').textContent = nogpu ? `GPUを使えなかったので、${m.label} を載せられませんでした。モデルは変えていません。` : phase === 'load' ? `${m.label} をメモリに載せられませんでした。モデルは変えていません。どうしますか？` : `${m.label} で答えている途中に、メモリが足りなくなりました。モデルは変えていません。どうしますか？`;
+  d.onclick = async e => { const a = e.target.closest('button')?.dataset.a; if (!a) return; if (a === 'pick' && !over) return openSettings('model'); hideStuck(); if (a === 'pick') { app.settings.over = null; await db.kset('settings', app.settings); } if (a === 'small') { M.ls.set('tune', { ...M.ls.get('tune', {}), smallCtx: true }); await replan(); } wake(); }; $('#composer').before(d);
+}
 async function wake() { // 2回目以降：端末にあるモデルを載せる（オフラインで動く）
   if (app.settings.over) { try { const { startOver } = await import('./over.js'); if (await startOver(app)) return; } catch (e) { toast('オーバーモデルを始められませんでした：' + clip(e.message, 60)); } }
-  if (!brains.has('chat')) return; try { const r = await brains.start('chat'); if (r.tried.length) toast(`一段軽い ${app.plan.chat.label} にしました`); } catch (e) { app.bs = { s: 'none' }; paintState(); toast('モデルを読み込めませんでした。設定から選び直せます'); console.warn(e); }
+  if (!brains.has('chat')) return; try { const r = await brains.start('chat'); if (r.light) toast(LIGHT); } catch (e) { app.bs = { s: 'none' }; paintState(); if (!e.full) toast('モデルを読み込めませんでした：' + clip(e.message, 60)); console.warn(e); }
 }
+
+/* ---------- スマホから、このPCのモデルを変える ---------- */
+host.models = {
+  list() {
+    const P = app.plan, pr = app.settings.models || {}, cpu = P.engine === 'cpu', lim = Math.round(M.limit(app.dev)), have = M.downloaded(), kc = cpu ? 'cpuChat' : 'chat', kd = cpu ? 'cpuCode' : 'code';
+    const rows = l => l.map(m => ({ id: m.id, l: m.label, gb: m.gb, mb: Math.round(m.vram), h: have.includes(m.id) ? 1 : 0, o: (cpu ? m.ram > app.dev.ram : m.vram > lim) ? 1 : 0, b: M.fell(m) ? 1 : 0 })), src = cpu ? app.cat.cpu : app.cat;
+    return { name: cpu ? '軽量エンジン（CPU）' : app.dev.name || 'GPU', lim: cpu ? 0 : lim, ctx: P.ctx, chat: rows(src.chat), code: rows(cpu ? [] : src.code), sel: P.chat?.id || '', auto: !pr[kc], csel: pr[kd] === 'none' ? 'none' : P.code?.id || 'none', on: brains.cur?.label || '', over: !!brains.over };
+  },
+  // 載せて動くところまで確かめてから、設定に残す。だめだった時は、前の選び方に戻す
+  async pick(role, to, on) {
+    const cpu = app.plan.engine === 'cpu', k = role === 'code' ? (cpu ? 'cpuCode' : 'code') : cpu ? 'cpuChat' : 'chat', old = app.settings.models || {}, was = app.plan[role], stay = M.ls.get('stay', {}), tune = M.ls.get('tune', {}), over = app.settings.over; app.picking = true; app.loading = true;
+    try {
+      app.settings.models = { ...old, [k]: to }; if (to !== 'none') M.retry(to); await replan(); const m = app.plan[role];
+      if (m && !brains.has(role)) {
+        const e = await navigator.storage?.estimate?.(); if (e?.quota && e.quota - e.usage < m.gb * 1.1e9) throw new Error(`PCの空き容量が足りません（約${(m.gb * 1.1).toFixed(1)}GB必要です）`);
+        await brains.fetch(role, p => { on('dl', p, m.label); app.bs = { s: 'load', model: m.label, p, role }; paintState(); });
+      }
+      if (role === 'chat') { brains.over = null; app.settings.over = null; app.box = null; if (brains.cur?.id !== m.id || !brains.cur.ready) { await brains.free(); await brains.start('chat', p => on('load', p, m.label)); } }
+      else if (app.bs?.s === 'load') { app.bs = brains.cur?.ready ? { s: 'ready', model: brains.cur.label, role: brains.cur.role } : { s: 'none' }; }
+      await db.kset('settings', app.settings); await replan(); hideStuck(); toast(`スマホから、${role === 'code' ? 'コード用' : '会話用'}を ${m?.label || '使わない'} に変えました`); return m?.label || '使わない';
+    } catch (e) {
+      const bad = M.ls.get('tune', {}).bad; app.settings.models = old; app.settings.over = over; M.ls.set('stay', stay); M.ls.set('tune', { ...tune, ...(bad ? { bad } : {}) }); await replan(); app.bs = { s: 'none' }; if (role === 'chat' && !brains.cur && was && !over) await brains.start('chat').catch(() => {}); if (brains.cur?.ready) app.bs = { s: 'ready', model: brains.cur.label, role: brains.cur.role };
+      M.log(`スマホからの切り替え失敗：${e.why || e.message}`); throw new Error(`${e.net ? '途中で通信が切れて、受け取れませんでした' : e.message.replace(/。$/, '')}。${was ? `前の ${was.label} のままにしました` : '前のままです'}`);
+    } finally { app.picking = false; app.loading = false; paintState(); layout(); }
+  },
+};
 
 /* ---------- 起動 ---------- */
 async function init() {
   M.log('――起動'); const crash = M.guard.check(); app.crash = crash; if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {}); if ('caches' in window) caches.keys().then(k => { app.build = k.filter(x => /^zero-[0-9a-f]{10}$/.test(x)).join(' '); }).catch(() => {}); if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => toast('新しい版が入りました。開き直すと使えます'));
   Object.assign(app.settings, await db.kget('settings', {})); const lost = await cas.recover().catch(() => null);
-  app.dev = await M.probe(); app.cat = await M.catalog(app.dev.f16 !== false, null, !app.dev.mobile); if (app.settings.over && crash?.action) app.settings.over = false;
+  app.dev = await M.probe(); app.cat = await M.catalog(app.dev.f16 !== false, null, !app.dev.mobile);
   if (!app.dev.mobile) await host.start(); await pc.start(); web.set = app.settings; await web.load(); if (!app.dev.mobile) web.start(); const wp = readWeb(location.hash); if (wp && !app.dev.mobile) { app.webPair = wp; history.replaceState(null, '', location.pathname + location.search); } const hp = readLink(location.hash); if (hp) { app.pairText = location.hash; history.replaceState(null, '', location.pathname + location.search); }
   await replan(); app.fetch = await db.kget('fetch'); if (app.fetch) await db.kset('fetch', null); if (app.fetch) app.needSetup = true; const facts = (await st.all()).length, cs = (await cas.list()).filter(c => c.on).length; app.lost = lost;
   return { link: pc.on ? 'pc link (encrypted relay)' : host.devs.length ? `serving ${host.devs.length} phone (encrypted relay)` : '', gpu: app.dev.gpu, engine: app.plan.engine, model: app.plan.chat?.id, ctx: app.plan.ctx, facts, cassettes: cs, dev: app.dev };
@@ -275,9 +310,10 @@ const baseReady = ready.then(() => cas.ensureBase()).catch(e => { console.warn(e
 ready.then(() => { if (host.devs.length) setTimeout(() => { if ($('#popup')?.classList.contains('on')) $('#yes').click(); }, 12000); }).catch(() => {}); // スマホの頭脳になっているPCは、返事が無くても12秒で起動する
 const skip = sessionStorage.getItem('zero.skip'); sessionStorage.removeItem('zero.skip'); await runBoot(ready, !!skip || !!readLink(location.hash) || !!readWeb(location.hash)); await ready.catch(() => {});
 if (!app.dev.mobile) app.saver = setupSaver({ app, host, avatar, layout }); app.up = true; dock(); paintState(); paintMic(); grow(); layout(); await new Promise(r => setTimeout(r, 850)); $('#app').classList.add('on'); $('#app').inert = false; setTimeout(() => wrap.classList.add('quick'), 1200);
-if (app.crash) toast(app.crash.action === 'over' ? '前回オーバーモデルの途中で落ちたので、通常に戻しました' : app.crash.action === 'cpu' ? `前回途中で落ちたようなので、もっと軽くして動かします` : app.plan.engine === 'cpu' ? '前回GPUで落ちたようなので、GPUを使わない軽量エンジンにしました' : app.crash.action === 'ctx' ? '前回、回答中に落ちたようなので、文脈を短くしました' : `前回メモリ不足で落ちたようなので、${app.plan.chat ? app.plan.chat.label + ' で動かします。選んだ設定は残しています' : 'モデルを外しました'}`);
+const cr = app.crash, crM = cr && M.find(app.cat, cr.id); if (cr) app.held = !pc.on && (cr.action === 'over' ? !!app.settings.over : cr.action === 'full' && cr.id === app.plan.chat?.id); // 軽くできる余地がもう無い時は、また落とさないよう、載せずに聞く
+if (app.held) showStuck(cr.action === 'over' ? { model: { label: 'オーバーモデル' }, over: true, phase: 'gen' } : { model: app.plan.chat, phase: cr.phase }); else if (cr && crM && cr.id === app.plan.chat?.id) toast(`前回途中で止まったので、${crM.label} のまま、メモリを減らして動かします`);
 if (app.lost) toast('前回のカセット読み込みが途中で止まっていたので、片付けました。もう一度差してください');
 await baseReady; if (app.baseErr) toast('底上げ用カセットを読み込めませんでした。通信できる所で開き直してください');
 addEventListener('hashchange', () => { const w = readWeb(location.hash); if (w) { app.webPair = w; history.replaceState(null, '', location.pathname + location.search); return openSettings('web'); } if (readLink(location.hash)) { app.pairText = location.hash; history.replaceState(null, '', location.pathname + location.search); openSettings('link'); } });
 window.__zero = { teach, importModel, host, pc, pairWith, diag, app, brains, agent, st, cas, lib, db, F, M, send, attach, openChat, newChat, importChat, preview };
-armTimers(); if (app.fetch && !app.msgs.length) { const d = el('<div class="setup"></div>'); empty.replaceChildren(d); fetchBrains(app.fetch, d); } else if (!app.needSetup && !pc.on) wake(); if (app.pairText) openSettings('link'); if (app.webPair) openSettings('web'); awake();
+armTimers(); if (app.fetch && !app.msgs.length) { const d = el('<div class="setup"></div>'); empty.replaceChildren(d); fetchBrains(app.fetch, d); } else if (!app.needSetup && !pc.on && !app.held) wake(); if (app.pairText) openSettings('link'); if (app.webPair) openSettings('web'); awake();

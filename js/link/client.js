@@ -42,6 +42,18 @@ export class Client {
     try { for (let i = 0; i < 7 && !got && !signal?.aborted; i++) { this.ch.send({ op: 'web', id, ep: this.ep, q, want }, i > 0); await new Promise(r => { wake = r; setTimeout(r, 6000); signal?.addEventListener('abort', r, { once: true }); }); } } finally { this.asks.delete(id); }
     if (!got) throw new Error('PCの検索係から返事がありませんでした'); return got;
   }
+  // PCに入っているモデルの一覧をもらう
+  async mods() {
+    if (!await this.reach()) throw new Error('PCが見つかりません'); if (!this.info?.pick) throw new Error('PC側のゼロが古い版です。PCのページを開き直して、新しい版にしてください'); const id = rid(); let got = null, wake; this.asks.set(id, m => { if (m.op === 'mods') { got = m.r; wake?.(); } });
+    try { for (let i = 0; i < 6 && !got; i++) { this.ch?.send({ op: 'mods', id, ep: this.ep }, i > 0); await new Promise(r => { wake = r; setTimeout(r, 2500); }); } } finally { this.asks.delete(id); }
+    if (!got) throw new Error('PCから返事がありませんでした'); if (got.no) throw new Error(got.no); return got;
+  }
+  // PCのモデルを変える。切り替わって動くまで見届ける。on(段階, 割合, 名前)
+  async pick(role, to, on = () => {}) {
+    if (!await this.reach()) throw new Error('PCが見つかりません'); const id = rid(); let ep = this.ep, got = null, seen = Date.now(), wake; this.asks.set(id, m => { if (m.op === 'here' && m.ep !== ep) { if (got) got = { s: 'err', m: 'PCのページが途中で落ちたか、開き直されました。前のモデルのままです' }; else ep = m.ep; } else if (m.op === 'pick') { got = m.r; seen = Date.now(); on(got.s, got.p, got.l); } wake?.(); });
+    try { for (let i = 0; ; i++) { if (!this.ch) throw new Error('PCとの接続が外されました'); if (got?.s === 'ok') return got.l; if (got?.s === 'err') throw new Error(got.m); if (Date.now() - seen > 45000) throw new Error('PCから返事が来なくなりました。PCの画面が落ちていないか見てください'); if (!(i % 3) || Date.now() - seen > 6000) this.ch.send({ op: 'pick', id, ep, role, to }, i > 0); await new Promise(r => { wake = r; setTimeout(r, 1500); }); } }
+    finally { this.asks.delete(id); }
+  }
   brain(role) { const i = this.info?.[role] || this.info?.chat; return i ? new PcBrain(this, this.info[role] ? role : 'chat', i) : null; }
 }
 class PcBrain extends Brain {

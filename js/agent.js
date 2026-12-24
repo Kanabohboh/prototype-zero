@@ -146,7 +146,8 @@ export class Agent {
 
     // 7. 資料集め
     let extra = '', refs = [], brainRole = code ? 'code' : 'chat';
-    const [facts, soul, baseLib] = await Promise.all([st.recall(text, { k: 4, since: t0 }), st.soul(), cas.base()]);
+    const [found0, soul, baseLib] = await Promise.all([st.recall(text, { k: 4, since: t0 }), st.soul(), cas.base()]);
+    const facts = aboutAI(text) && !/(僕|俺|私|わたし|ぼく|おれ|自分)/.test(text) ? found0.filter(f => f.item.kind === 'study') : found0; // ゼロ自身のことを聞かれた時に、ユーザーの話を渡すと、自分の話として答えてしまう
     if (act.length || (await cas.packs()).length) { refs = await cas.find(text, code ? act : act.filter(a => !isCodeLib(a.lib)), code ? 3 : 10); if (code) { const top = refs[0]?.score || 0, cl = new Set(act.filter(a => isCodeLib(a.lib)).map(a => a.lib.id)); // コードの話でも、会話のカセットは話題が合う時だけ
       refs = refs.filter(r => r.cover >= .3 && r.score > top * .45 && (r.score > 3 || r.cover >= .5) && (cl.has(r.lib) || r.fit >= .46)); } refs = refs.filter(r => r.kind !== '完成品'); if (!code) refs = aboutAI(text) ? [] : lib.pick(refs); }
     const wq = !code && !files.length ? wikiQuery(text) : null;
