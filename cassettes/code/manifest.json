@@ -1,8 +1,8 @@
 {
  "name": "コードの達人",
- "version": "f0bdad6f55",
- "chars": 24459628,
- "bytes": 26966385,
+ "version": "1122716b99",
+ "chars": 26165599,
+ "bytes": 28910794,
  "parts": [
   "00-knowledge.txt",
   "01-kit.txt",
@@ -18,6 +18,8 @@
   "11-kit.txt",
   "12-kit.txt",
   "13-kit.txt",
-  "14-kit.txt"
+  "14-kit.txt",
+  "15-html.txt",
+  "16-html-pages.txt"
  ]
 }

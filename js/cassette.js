@@ -36,13 +36,16 @@ export async function installBundled(id, dir, type, onProgress) {
   const src = m.parts.map(p => async () => { const x = await fetch(url(p)); if (!x.ok) throw new Error(p + ' を取得できませんでした'); return x; });
   return guarded(id, async () => { const rec = await lib.install(id, src.map(f => async () => { const x = await f(); return { stream: () => x.body }; }), { type, keepRaw: type !== 'base', info: { bundled: dir }, onProgress: b => onProgress?.(Math.min(1, b / m.chars)) }); rec.version = m.version; await db.put('libs', rec); return rec; });
 }
+export async function renew(old, onProgress) { const id = old.id === 'c-' + old.bundled ? 'c2-' + old.bundled : 'c-' + old.bundled, r = await installBundled(id, old.bundled, 'cassette', onProgress); r.on = old.on; r.at = old.at; await db.put('libs', r); await lib.remove(old.id); return r; }
 export async function ensureBase(onProgress) {
   // 前に差したコードカセットの作者名と口調を、今のものに合わせる（役の名前が入っていると、小さいモデルが自分をその役だと思い込む）
-  const cc = await db.get('libs', 'c-code'); if (cc) { const always = String(cc.always || '').replace(/JARVISのような執事の口調で話す。落ち着いて丁寧に、/, '口調は、落ち着いて丁寧に。'); if (cc.author !== 'Kanabohboh' || always !== cc.always) await db.put('libs', { ...cc, author: 'Kanabohboh', always }); }
+  const cc = (await db.all('libs')).find(l => l.bundled === 'code'); if (cc) { const always = String(cc.always || '').replace(/JARVISのような執事の口調で話す。落ち着いて丁寧に、/, '口調は、落ち着いて丁寧に。'); if (cc.author !== 'Kanabohboh' || always !== cc.always) await db.put('libs', { ...cc, author: 'Kanabohboh', always }); }
   const have = await base();
   try { const m = await (await fetch(new URL('../cassettes/base/manifest.json', import.meta.url))).json(); if (have?.version === m.version) return have; } catch { if (have) return have; throw new Error('底上げ用カセットを読み込めませんでした'); }
   return installBundled('base', 'base', 'base', onProgress);
 }
+// 同梱のカセットは、サイトの方が新しくなることがある。勝手には入れ替えず、新しいかどうかだけを調べて知らせる
+export async function newer(l) { if (!l?.bundled || l.type === 'base') return null; try { const m = await (await fetch(new URL(`../cassettes/${l.bundled}/manifest.json`, import.meta.url), { cache: 'no-cache' })).json(); return m.version && m.version !== l.version ? m : null; } catch { return null; } }
 export async function toggle(id, on) { const l = await db.get('libs', id); if (l && l.type !== 'base') { l.on = on; await db.put('libs', l); } }
 export const eject = async id => { if (id !== 'base') await lib.remove(id); };
 export const exportFile = async id => { const l = await db.get('libs', id); return { name: l.name.replace(/[\\/:*?"<>|]/g, '_') + '.md', blob: await lib.rawBlob(id) }; };

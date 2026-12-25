@@ -152,6 +152,8 @@ export class Agent {
     // カセットの完成品・検証済みコードがあれば、書き直さずそのまま出す
     if (code && (!make || make === 'html') && MAKE.test(text) && !files.length && act.length) { const r = await this.deliver({ text, act, msg, up, chat }); if (r) return r; }
 
+    if (!code && !make && !files.length && text.length < 40 && MAKE.test(text) && act.some(a => isCodeLib(a.lib))) { const r = await this.deliver({ text, act: act.filter(a => isCodeLib(a.lib)), msg, up, chat, sure: true }); if (r) return r; } // 「五目並べ作って」「モーダル作って」のように、名前だけで頼まれた時
+
     // 7. 資料集め
     let extra = '', refs = [], brainRole = code ? 'code' : 'chat';
     const [found0, soul, baseLib] = await Promise.all([st.recall(text, { k: 4, since: t0 }), st.soul(), cas.base()]);
@@ -289,17 +291,17 @@ export class Agent {
     msg.chips.push({ type: 'ask', kind: 'study', title: page.title, text: `${page.title}：${brief}`, src: 'wiki', ref: page.url, label: `「${page.title}」をスタディに保存しますか？` }); up(); return msg;
   }
 
-  async deliver({ text, act, msg, up, chat }) {
+  async deliver({ text, act, msg, up, chat, sure = false }) { // sure は、コードの話だとはっきりしない時。名前がそのまま当たる物だけを出す
     const lang = langOf(text), app = /(アプリ|ツール|サイト|ページ|ゲーム|html|画面)/i.test(text);
     const hits = await cas.find(text, act, 24, { filter: r => r.kind === '完成品' || r.kind === '検証済みコード' });
-    const q = terms(text.replace(/「[^」]*」\s*(という|って)?(名前|題名|タイトル)?(の|で|に(して)?)?/g, ' ').replace(/(赤|青|緑|黄色?|オレンジ|紫|ピンク|水色|茶色?|黒|白|グレー|ダーク|ライト)(色)?(の|で|い|系)/g, ' ').replace(/作って|つくって|書いて|ほしい|ください|アプリ|ツール|コード|関数|プログラム/g, ' ')).filter(t => !Object.keys(LANGS).includes(t) && !/^(html|js|css)$/.test(t));
+    const q = terms(text.replace(/「[^」]*」\s*(という|って)?(名前|題名|タイトル)?(の|で|に(して)?)?/g, ' ').replace(/(赤|青|緑|黄色?|オレンジ|紫|ピンク|水色|茶色?|黒|白|グレー|ダーク|ライト)(色)?(の|で|い|系)/g, ' ').replace(/(?:の|を|が)?(?:作って|つくって|書いて|ほしい|ください|アプリ|ツール|コード|関数|プログラム)/g, ' ')).filter(t => !Object.keys(LANGS).includes(t) && !/^(html|js|css)$/.test(t));
     // 言語の指定が無ければ、すぐ触れるHTMLの完成品か、検証済みの短いコードだけを候補にする
     const parts = /(api|サーバー|設計書|仕様書|openapi|swagger|型定義|コマンド|cli|コンポーネント|テーブル|表の定義|スキーマ)/i.test(text);
-    const ok = hits.map(h => {
+    const ask = norm(text), ok = hits.map(h => {
       const hay = new Set(terms(h.h + ' ' + (h.kw || ''))), m = q.filter(t => hay.has(t)).length, hl = langOf(h.h + ' ' + (h.file || '')), html = /\.html$/.test(h.file || ''), whole = h.kind === '完成品';
-      const fit = lang && lang !== 'html' ? hl === lang : lang === 'html' ? html : whole ? (html ? !parts : parts) : !app;
-      return { h, r: q.length ? m / q.length : 0, m, fit, len: h.h.length };
-    }).filter(x => x.m && x.r >= .6 && x.fit).sort((a, b) => b.r - a.r || (Math.abs(a.h.score - b.h.score) > a.h.score * .12 ? b.h.score - a.h.score : a.len - b.len))[0];
+      const fit = lang && lang !== 'html' ? hl === lang : lang === 'html' ? html : whole ? (html ? !parts : parts) : html || !app;
+      const base = norm(h.h.split(' › ').pop().replace(/[（(].*$/, '')); return { h, r: q.length ? m / q.length : 0, m, fit, len: h.h.length, same: ask.includes(base) ? base.length : 0 }; // 頼まれた言葉そのままの名前なら、そちらを先に
+    }).filter(x => x.m && x.r >= .6 && x.fit && (!sure || (x.r === 1 && /^(ゲーム|道具|画面の部品|アニメーション)/.test(x.h.h) && (x.same > 1 || q.every(t => terms(x.h.h + ' ' + (x.h.kw || '').split(/\s+/).slice(0, 3).join(' ')).includes(t)))))).sort((a, b) => b.r - a.r || b.same - a.same || (Math.abs(a.h.score - b.h.score) > a.h.score * .12 ? b.h.score - a.h.score : a.len - b.len))[0];
     if (!ok) return null; const h = ok.h, body = h.text.match(/```(\w*)\n([\s\S]*)\n```/); if (!body) return null;
     let codeText = body[2], notes = []; const c = customize(codeText, text); if (c) { codeText = c.html; notes = c.notes; }
     const title = h.h.split(' › ').pop(); msg.refs = [{ lib: h.lib, name: h.libName, h: h.h, n: h.n }]; msg.role2 = 'code'; msg.model = 'カセット'; msg.kind = 'cassette';
@@ -308,7 +310,7 @@ export class Agent {
       const intro = h.text.slice(0, h.text.indexOf('```')).trim(); const html = /\.html$/.test(f.name);
       msg.text = `「${title}」を用意しました。${notes.length ? notes.join('、') + 'しています。' : ''}${html ? '「開く」で動かせます。' : ''}\n\n${intro}${f.config ? '\n\n「色を緑にして」「題名を「○○」にして」「項目に「評価」を追加して」のように言えば、その場で直します。' : ''}`.trim();
       if (html) { up(); await mk.prove(this, { msg, up, f, ask: text, chat, brain: null }); }
-    } else msg.text = h.text.trim();
+    } else { msg.text = h.text.trim(); if (/\.html$/.test(h.file || '')) { const f = await F.save(chat, h.file, codeText, { made: true }); msg.files = [f.id]; up(); await mk.prove(this, { msg, up, f, ask: text, chat, brain: null }); } } // 画面の部品は、コードも見せて、その場で開けるようにもする
     up(); return msg;
   }
 
