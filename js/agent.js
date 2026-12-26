@@ -86,6 +86,9 @@ export class Agent {
     // 0. 命に関わる言葉には、小さいモデルに任せず、決まった言葉で人につなぐ（窓口は厚生労働省「まもろうよ こころ」掲載のもの）
     if (/(死にたい|しにたい|消えたい|消えてしまいたい|自殺したい|自殺する|生きていたくない|生きるのをやめ|死のうと)/.test(text) && !/(歌詞|小説|台本|セリフ|曲|作品|翻訳)/.test(text)) return say('話してくれてありがとうございます。そこまで苦しいのですね。\n\n今、自分を傷つけてしまいそうな状況ですか？ もしそうなら、ひとりでいないで、近くの人か119番に助けを求めてください。\n\n私はスマホの中のAIなので、あなたのそばには行けません。人と話せる窓口があります。どちらも無料で、24時間つながります。\n\n- #いのちSOS：0120-061-338\n- よりそいホットライン：0120-279-338\n\nここで話を続けても大丈夫です。何があったか、聞かせてもらえますか？');
 
+    // あとで見るつもりの頼み方（作っといて・寝てる間に）は、常駐係に渡す
+    const later = !files.length && this.duty ? mk.nightAsk(text) : null; if (later) { msg.t = Date.now(); return this.duty.take({ msg, up, ...later }); }
+
     // 1. 端末の外の話・できないことは、できないと先に言う
     if (/(画像|絵|イラスト|写真|ロゴ|動画|アニメーション動画)を?(生成|作って|描いて|かいて)/.test(text) && !code && !make) return say('画像や動画は作れません。小さい頭脳をスマホの中だけで動かしているためです。文章や表、図の代わりになるHTMLページなら作れます。');
 
@@ -196,7 +199,7 @@ export class Agent {
     // 前に出てしまった「指示文の言い返し」を会話の続きとして見せると、まねをして繰り返すので、その分は外す
     const rules = [CORE, baseLib?.always || '', ...act.map(a => a.always)].join('\n'), past = []; for (let i = 0; i < history.length; i++) { const a = history[i], b = history[i + 1]; if (a.role === 'user' && b?.role !== 'user' && b && (echoes(b.text, rules, a.text) || (lite && (b.text.replace(/[\s。！!？?]/g, '').length < 6 || past.some(p => p.role === 'assistant' && same(p.text, b.text)))))) { i++; continue; } past.push(a); }
     const deep = lite === 'free' && !code && brain.model?.think && brain.ctx >= 4096 && needThink(text, this.set.think), room = deep ? 1100 : 0;
-    const p = build({ ctx: brain.ctx, out: out + room, about: lite === 'free' ? (await this.status()).facts : '', web: lite === 'free' ? found?.text : '', soul, base: baseLib?.always || '', cassette: cas.alwaysBlock(act), facts, refs: all, files: fileRefs, extra, history: past, user: text, code, lite, own: lite && lite !== 'free' ? (await teach.all()).filter(x => x.messages.length === 2).map(x => x.messages.map(m => m.content)) : [] });
+    const p = build({ ctx: brain.ctx, out: out + room, about: lite === 'free' ? (await this.status()).facts + (brain.ctx >= 3000 ? '。「○○を作っといて」と頼まれれば、空いた時間に何通りも試して一番よいものを残す（夜の仕事）' : '') : '', web: lite === 'free' ? found?.text : '', soul, base: baseLib?.always || '', cassette: cas.alwaysBlock(act), facts, refs: all, files: fileRefs, extra, history: past, user: text, code, lite, own: lite && lite !== 'free' ? (await teach.all()).filter(x => x.messages.length === 2).map(x => x.messages.map(m => m.content)) : [] });
     msg.role2 = brainRole; msg.model = brain.label; msg.kind = brain.kind; msg.refs = p.used.filter(r => r.tag === '資料' && r.lib !== 'base').map(r => ({ lib: r.lib, name: r.libName, h: r.h, n: r.n })); msg.recalled = facts.length || undefined;
     const req = { messages: p.messages, max: shareOnly && brainRole === 'chat' && lite !== 'free' ? 180 : out + room, think: deep || undefined, temperature: code ? 0.25 : again ? 0.85 : lite === 'free' ? 0.7 : lite ? 0.5 : 0.6, signal }, opt = code || /(ルール|指示|カセット|あなた|きみ|君|ゼロ)/.test(text) ? {} : { rules, user: text, prior: (lite ? history : []).slice(-6).map(m => m.text) };
     // 指示文をそのまま言い返し始めたら捨てて、前置きも前の会話も外して言い直す（2回まで。最後は出たものをそのまま見せる）。小さいモデルは、前の自分の返事や相手の言葉をそのまま写すこともある

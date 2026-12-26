@@ -1,6 +1,6 @@
 import * as db from './db.js'; import * as lib from './library.js'; import * as cas from './cassette.js'; import * as st from './stores.js'; import * as F from './files.js'; import * as M from './models.js';
 import * as CV from './canvas/view.js'; import { render, blocks } from './md.js'; import { Brains } from './brains.js'; import { OverBrain } from './brain/over-brain.js'; import { Agent } from './agent.js'; import { startAvatar } from './avatar.js'; import { runBoot } from './boot.js'; import { ics } from './tools.js';
-import { uid, esc, clip, norm, estTokens, canThink } from './text.js'; import { $, el, toast, confirmBox, svg, popMenu } from './dom.js'; import * as teach from './teach.js'; import { Host } from './link/host.js'; import { Web, readWeb } from './link/web.js'; import { setupSaver } from './saver.js'; import { Client, readLink } from './link/client.js'; import { openSettings, S, openSheet, closeSheet, pushSheet } from './settings.js';
+import { uid, esc, clip, norm, estTokens, canThink } from './text.js'; import { $, el, toast, confirmBox, svg, popMenu } from './dom.js'; import * as teach from './teach.js'; import { Host } from './link/host.js'; import { Web, readWeb } from './link/web.js'; import { setupSaver } from './saver.js'; import { Duty, spanOf, short } from './duty.js'; import { Client, readLink } from './link/client.js'; import { openSettings, S, openSheet, closeSheet, pushSheet } from './settings.js';
 
 export const app = { chat: null, msgs: [], files: new Map(), pending: [], settings: { wikiAuto: true, tts: true, voice: false }, dev: {}, cat: null, plan: {}, run: null };
 const log = $('#log'), empty = $('#empty'), scroll = $('#scroll'), input = $('#input'), wrap = $('#avatarWrap');
@@ -11,10 +11,17 @@ export const agent = app.agent = new Agent({ brains, web: () => app.web, setting
 /* ---------- PCとスマホの連携（js/link/） ---------- */
 export const host = app.host = new Host({ brains, busy: () => !!app.run || !!app.loading, onChange: () => { paintState(); app.linkView?.(); app.saver?.pace(); }, onNew: d => { toast(`${d.name} とつながりました`); awake(); }, onApply: { chats: x => synced(x), file: f => F.index(f) } });
 export const pc = app.pc = brains.pc = new Client({ share: () => app.settings.syncChats !== false, onApply: { chats: x => synced(x), file: f => F.index(f) }, onChange: () => { paintState(); app.linkView?.(); if (pc.on && pc.state === 'ok' && brains.cur && !brains.over && !app.run && !app.loading) brains.free().then(paintState); } }); // PCが頭脳になっている間は、スマホの中のモデルを下ろす
+// 常駐係（js/duty.js）：だれも使っていない時間に、頼まれた作品を育てる
+let lastTouch = 0; for (const t of ['pointerdown', 'keydown', 'wheel']) addEventListener(t, () => { lastTouch = Date.now(); }, { capture: true, passive: true });
+export const duty = app.duty = agent.duty = host.duty = new Duty({ agent, brains, pc, settings: app.settings, near: () => !document.hidden && !app.away && !app.saver?.on || host.devs.some(d => Date.now() - (d.seen || 0) < 90000),
+  idle: () => !!app.up && !app.run && !app.loading && !app.digesting && !host.serving && !host.q && !app.box && !$('#input').value && Date.now() - lastTouch > (globalThis.__dutyIdle ?? 9000),
+  onMsg: (x, part) => { const m = app.msgs.find(q => q.id === x.id); if (!m) return; if (part) m.night = { ...m.night, ...x.night }; else Object.assign(m, x); if (!m.el?.isConnected) return; const n = near(); (async () => { for (const id of m.files || []) if (!app.files.has(id)) { const f = await db.get('files', id); if (f) app.files.set(id, f); } paint(m, m.el); if (n && !part) toEnd(); })(); },
+  onNews: L => { const x = L.at(-1); if (app.away) window.zeroApp.notify('できました', clip(short(x.ask), 60)); if (app.chat?.id === x.chat && !document.hidden && !app.away && !app.saver?.on) duty.read(x.chat); else { toast(`できました：${clip(short(x.ask), 24)}`); layout(); } app.redraw?.(); },
+  onChange: () => { paintState(); app.dutyView?.(); app.saver?.pace(); awake(); } });
 host.onTeach = d => { clearTimeout(app.tt); app.tt = setTimeout(async () => toast(`${d.name} からお手本が届きました（全部で${(await teach.all()).length}件）`), 800); };
 export const web = app.web = host.web = new Web({ pc, onChange: () => { app.webView?.(); host.tell(); } });
 pc.onGone = by => { if (by) toast('PC側で連携が外されました'); replan().then(layout); };
-let lockW; export async function awake() { if (!host.devs.length || app.settings.pcAwake === false || document.hidden || lockW) return; try { lockW = await navigator.wakeLock?.request('screen'); lockW?.addEventListener('release', () => { lockW = null; }); } catch {} } // 頭脳側のPCを眠らせない（このページが見えている間だけ効く）
+let lockW; export async function awake() { if (window.zeroApp) return window.zeroApp.awake(!!(host.devs.length || app.duty?.busy) && app.settings.pcAwake !== false); if (app.moved || !host.devs.length && !app.duty?.busy || app.settings.pcAwake === false || document.hidden || lockW) return; try { lockW = await navigator.wakeLock?.request('screen'); lockW?.addEventListener('release', () => { lockW = null; }); } catch {} } // 頭脳側のPCを眠らせない（このページが見えている間だけ効く）
 document.addEventListener('visibilitychange', () => { if (!document.hidden) awake(); });
 export async function pairWith(text, onStep) { const s = readLink(text); if (!s) throw new Error('ゼロの連携QRではないようです'); await pc.pair(s, onStep); await replan(); app.box = null; layout(); toast('PCとつながりました'); }
 
@@ -25,7 +32,7 @@ export async function paintState() {
   const cp = pc.on, ps = { ok: pc.info?.chat ? `PC・${pc.info.chat.label}` : 'PC（モデル未準備）', find: 'PCを探しています', away: 'PCが見つかりません' }[pc.state] || 'PC';
   const near2 = host.devs.filter(d => Date.now() - (d.seen || 0) < 90000), hs = host.serving ? `${host.serving.name}に回答中` : host.devs.length ? (near2.length ? `${near2.map(d => d.name).join('、')} 接続中` : host.up ? 'スマホ待ち受け中' : '中継所につないでいます') : '';
   const cs = (await cas.list()).filter(c => c.on).map(c => c.name);
-  $('#state').innerHTML = (cp ? `<button data-go="link"><span class="dot ${pc.state === 'ok' ? 'ok' : pc.state === 'find' ? 'go' : ''}"></span><span>${esc(ps)}</span></button>` : '') + (cp ? '' : `<button data-go="model"><span class="dot ${s.s === 'ready' ? (s.role === 'code' ? 'code' : 'ok') : s.s === 'none' ? '' : 'go'}"></span><span>${esc(label)}</span></button>`) + (hs ? `<button data-go="link"><span class="dot ${host.serving ? 'go' : near2.length ? 'ok' : ''}"></span><span>${esc(hs)}</span></button>` : '');
+  $('#state').innerHTML = (cp ? `<button data-go="link"><span class="dot ${pc.state === 'ok' ? 'ok' : pc.state === 'find' ? 'go' : ''}"></span><span>${esc(ps)}</span></button>` : '') + (cp ? '' : `<button data-go="model"><span class="dot ${s.s === 'ready' ? (s.role === 'code' ? 'code' : 'ok') : s.s === 'none' ? '' : 'go'}"></span><span>${esc(label)}</span></button>`) + (hs ? `<button data-go="link"><span class="dot ${host.serving ? 'go' : near2.length ? 'ok' : ''}"></span><span>${esc(hs)}</span></button>` : '') + (duty.on || duty.left.length ? `<button data-go="night"><span class="dot ${duty.on && duty.idle() ? 'go' : ''}"></span><span>${duty.on ? `${duty.on.do === 'train' ? '練習' : '夜の仕事'} ${duty.on.n}通り` : '夜の仕事 待ち'}</span></button>` : '');
   $('#bCas span').textContent = cs.length ? cs.length > 1 ? `${cs[0]} ほか${cs.length - 1}` : cs[0] : 'カセット'; $('#bCas').classList.toggle('on', !!cs.length); $('#bCas').setAttribute('aria-label', cs.length ? 'カセット：' + cs.join('、') : 'カセットなし');
   $('#bThink').hidden = !thinker(); $('#bThink').classList.toggle('on', app.settings.think === 'on'); $('#bThink').setAttribute('aria-pressed', app.settings.think === 'on');
 }
@@ -48,6 +55,7 @@ function paint(m, node) {
   let h = '';
   if (m.card) h += `<div class="card"><b>${esc(m.card.tool)}</b>${esc(m.card.detail || '')}</div>`;
   if (m.status) h += `<div class="status">${esc(m.status)}…</div>`;
+  if (m.night) h += nightCard(m);
   h += `<div class="body">${m.text ? render(m.text) : m.live ? '' : ''}</div>`;
   if (m.card?.timer) h += `<div class="row"><button class="btn" data-act="ics">カレンダーに入れる</button></div>`;
   for (const id of m.files || []) { const f = app.files.get(id); if (f) h += fileCard(f); }
@@ -63,6 +71,13 @@ function paint(m, node) {
   if (!m.live && !m.status) h += `<div class="tools"><button data-act="mcopy" aria-label="コピー">${svg('copy')}</button><button data-act="again" aria-label="再生成">${svg('re')}</button>${m.text && m.model ? `<button data-act="teach" aria-label="お手本にする"${m.taught ? ' class="on"' : ''}>${svg('cap')}</button>` : ''}${app.settings.tts && voiceFor() ? `<button data-act="say" aria-label="読み上げ">${svg('say')}</button>` : ''}<span>${esc([m.model, m.stats?.tps ? m.stats.tps.toFixed(m.stats.tps < 10 ? 2 : 0) + ' tok/s' : ''].filter(Boolean).join('・'))}</span></div>`;
   d.innerHTML = h; return d;
 }
+// 夜の仕事のカード。何通り試して、面白さがどう上がったかを見せる
+function nightCard(m) {
+  const g = m.night, n = +g.n || 0, h = (Array.isArray(g.h) ? g.h : []).filter(p => Array.isArray(p) && p.every(Number.isFinite)).slice(-60), lo = Math.min(...h.map(p => p[1])), hi = Math.max(...h.map(p => p[1]), lo + 1), W = Math.max(1, h.at(-1)?.[0] || 1), unit = g.kind === 'game' ? '面白さ' : '出来';
+  const line = h.length > 1 ? `<svg viewBox="0 0 200 36" preserveAspectRatio="none" aria-hidden="true"><polyline points="${h.map(p => `${(p[0] / W * 200).toFixed(1)},${(33 - (p[1] - lo) / (hi - lo) * 30).toFixed(1)}`).join(' ')}"/></svg>` : '', num = `${n}通り${g.best ? `・${unit} ${g.first && g.s === 'done' ? Math.round(g.first) + '→' : ''}${Math.round(+g.best)}` : ''}${g.secs > 5 ? `・${spanOf(+g.secs)}` : ''}`;
+  const T = { wait: n ? `手を止めています（${num}）` : '手が空くのを待っています', run: n ? num : 'はじめています', done: num, stop: `やめました${n ? `（${num}）` : ''}`, fail: 'できませんでした', lost: 'PCに届いていません' }[g.s] || '', B = g.s === 'wait' || g.s === 'run' ? (n ? '<button class="btn" data-act="nend">今できている分を見る</button>' : '') + '<button class="btn" data-act="nstop">やめる</button>' : g.s === 'lost' || g.s === 'fail' || g.s === 'stop' ? '<button class="btn" data-act="nagain">もう一度頼む</button>' : '';
+  return `<div class="night ${esc(g.s)}"><div class="nh"><b>夜の仕事</b><span>${esc(T)}</span></div>${line}${B ? `<div class="row">${B}</div>` : ''}</div>`;
+}
 const ASKS = [['1980円の3割引きはいくら？', '次の金曜までに決めたいことを整理したい', 'ブラックホールとは？', '猫が魚を集めて犬をよけるゲームを作って'], ['30坪は何平米？', '今日あったこと、ちょっと聞いて', '元日まであと何日？', '自己紹介のスライドを作って'], ['10分後に洗濯物って教えて', '好きな食べ物はラーメン。覚えておいて', 'オーロラについて教えて', '割り勘アプリを作って']];
 export function layout() {
   if (app.saver?.on) return;
@@ -74,6 +89,7 @@ function paintEmpty() {
   if (app.box) return empty.replaceChildren(app.box); const need = app.needSetup; empty.innerHTML = need ? '' : `<h1>${app.greet || hello()}</h1>`;
   if (!need && !app.dev.gpu && !app.dev.cpu) empty.append(el('<p class="note" style="margin:-8px 0 16px">このブラウザでは会話のモデルを動かせません。計算・記憶・カセット・ファイルは使えます。iPhoneは最新のSafariで、プライベートブラウズを切って開いてください。</p>'));
   if (need) empty.append(setupCard()); else for (const a of ASKS[app.askSet ??= Math.floor(Math.random() * ASKS.length)]) { const b = el(`<button class="ask"></button>`); b.textContent = a; b.onclick = () => send(a); $('#ideas').append(b); }
+  if (!need) for (const x of duty.news.slice(-3)) { const b = el('<button class="ask go" data-news></button>'); b.textContent = `できました：${clip(short(x.ask), 22)}`; b.onclick = () => openChat(x.chat); $('#ideas').prepend(b); }
   if (!need && !app.dev.mobile && !host.devs.length && brains.has('chat')) { const b = el('<button class="ask go" data-link>スマホとつなぐ</button>'); b.onclick = () => openSettings('link'); $('#ideas').prepend(b); }
 }
 function repaint() { pin(null); log.replaceChildren(...app.msgs.map(m => m.el = paint(m))); layout(); }
@@ -103,12 +119,12 @@ async function reply(u, files = [], again = false) {
   const on = m => { cur = m; if (app.chat?.id !== chatId) return; if (!m.el) { app.msgs.push(m); const n = near(); log.append(m.el = paint(m)); if (n) toEnd(); return; } if (raf) return; raf = requestAnimationFrame(() => { raf = 0; const n = near(); paint(m, m.el); if (n) toEnd(); paintDown(); }); };
   const wait = { id: 'w', role: 'assistant', text: '', live: true }; const w = paint(wait); log.append(w); pin(u); toEnd(true);
   try {
-    const m = await agent.respond({ chat: chatId, history: hist, text: u.text, files, focus: CV.opened()?.id, chatFiles: [...app.files.values()].filter(f => f.chat === chatId), signal: ac.signal, again, on: x => { w.remove(); for (const id of x.files || []) if (!app.files.has(id)) needFiles(id, x); on(x); } });
+    await duty.hold(); const m = await agent.respond({ chat: chatId, history: hist, text: u.text, files, focus: CV.opened()?.id, chatFiles: [...app.files.values()].filter(f => f.chat === chatId), signal: ac.signal, again, on: x => { w.remove(); for (const id of x.files || []) if (!app.files.has(id)) needFiles(id, x); on(x); } });
     cur = m;
   } catch (e) { console.error(e); if (!cur) { cur = { id: uid(), chat: chatId, role: 'assistant', t: Date.now(), text: '' }; on(cur); } cur.live = false; cur.text ||= 'うまく処理できませんでした。'; cur.notes = [...(cur.notes || []), String(e.message || e)]; }
   w.remove(); if (raf) cancelAnimationFrame(raf); delete cur.live; delete cur.status; for (const id of cur.files || []) if (!app.files.has(id)) app.files.set(id, await db.get('files', id));
   await saveMsg(cur); app.run = null; if (cur.files?.length && !cur.stopped && app.chat?.id === chatId) CV.follow(cur); document.body.classList.remove('busy'); $('#bSend').setAttribute('aria-label', '送信'); const n0 = near(); if (cur.el) paint(cur, cur.el); layout(); if (n0) toEnd(); paintState(); if (app.settings.autoSay) say(cur.text); agent.prewarm();
-  const dg = app.digest = new AbortController(); setTimeout(async () => { if (dg.signal.aborted || app.run) return; const r = await agent.digest(dg.signal).catch(() => null), m = r && app.msgs.find(x => x.id === r.id); if (!m) return; m.chips = [...(m.chips || []), r.chip]; await saveMsg(m); if (m.el) paint(m, m.el); }, 700);
+  const dg = app.digest = new AbortController(); setTimeout(async () => { if (dg.signal.aborted || app.run) return; app.digesting = true; const r = await agent.digest(dg.signal).catch(() => null).finally(() => { app.digesting = false; }), m = r && app.msgs.find(x => x.id === r.id); if (!m) return; m.chips = [...(m.chips || []), r.chip]; await saveMsg(m); if (m.el) paint(m, m.el); }, 700);
 }
 async function needFiles(id, m) { const f = await db.get('files', id); if (f) { app.files.set(id, f); if (m.el) paint(m, m.el); } }
 async function dropFrom(i) { for (const m of app.msgs.splice(i)) await db.del('msgs', m.id); }
@@ -127,6 +143,7 @@ log.onclick = async e => {
   else if (act === 'undo') { await st.remove(c.id); if (c.old) await st.add(c.old, { src: 'user' }); c.done = '取り消しました'; await saveMsg(m); paint(m, m.el); }
   else if (act === 'keep') { const r = await st.add(c.text, { kind: c.kind, title: c.title || '', src: c.src || 'user', ref: c.ref, wrong: c.wrong }); c.done = `スタディに保存しました${r.replaced ? '（前の内容を更新）' : ''}`; await saveMsg(m); paint(m, m.el); } else if (act === 'skip') { c.done = '保存しませんでした'; await saveMsg(m); paint(m, m.el); }
   else if (act === 'teach') pushSheet('お手本にする', z => { const u = app.msgs.slice(0, app.msgs.indexOf(m)).findLast(x => x.role === 'user'), t = el('<div><p class="dim" data-u></p><label class="lb">ゼロにこう返してほしい（直せます）</label><textarea class="field" rows="7"></textarea><div class="row"><button class="btn go">お手本にする</button></div><p>追加学習（LoRA）の教材になります。設定の「追加学習」にたまります。</p></div>'); t.querySelector('[data-u]').textContent = `自分：${clip(u?.text || '', 120)}`; const x = t.querySelector('textarea'); x.value = m.text; t.querySelector('button').onclick = async () => { if (!await teach.add(teach.sample(app.msgs, m, x.value))) return toast('お手本にできませんでした'); m.taught = true; await saveMsg(m); paint(m, m.el); closeSheet(); toast(`お手本にしました（${(await teach.all()).length}件）`); }; z.append(t); });
+  else if (act === 'nstop' || act === 'nend' || act === 'nagain') { b.disabled = true; try { if (act === 'nstop' && !await confirmBox('この夜の仕事をやめますか？今までに試した分は残りません。', 'やめる', true)) { b.disabled = false; return; } await duty.tell(m, act.slice(1)); if (act === 'nend') toast('今できている分をまとめています'); } catch (e) { toast(e.message); b.disabled = false; } }
   else if (act === 'again') regenerate(m); else if (act === 'say') say(m.text); else if (act === 'more') send('続きを書いて');
   else if (act === 'ref') { const r = m.refs[+b.dataset.i], [k] = await lib.chunks(r.lib, [r.n]).catch(() => []); if (!k) return toast('このカセットは今は外れています'); openSheet(k.h.split(' › ').pop(), bd => { bd.innerHTML = `<p>${esc(r.name)}</p><div class="body">${render(k.text)}</div>`; bd.onclick = z => { const q = z.target.closest('[data-act="copy"]'); if (q) copy(blocks(k.text)[+q.closest('figure').dataset.n].code); }; }); }
   else if (act === 'edit') { if (app.run) return; const i = app.msgs.indexOf(m), t = el(`<div style="width:100%"><textarea class="field" rows="3"></textarea><div class="row" style="justify-content:flex-end"><button class="btn" data-x="0">やめる</button><button class="btn go" data-x="1">送り直す</button></div></div>`); t.querySelector('textarea').value = m.text; m.el.replaceChildren(t); t.querySelector('textarea').focus(); t.onclick = async z => { const v = z.target.dataset.x; if (v === '0') paint(m, m.el); if (v === '1') { const nt = t.querySelector('textarea').value.trim(); if (!nt) return; const fs = (m.files || []).map(id => app.files.get(id)).filter(Boolean); await dropFrom(i); repaint(); app.pending = fs; send(nt); } }; }
@@ -135,7 +152,7 @@ export async function copy(t) { try { await navigator.clipboard.writeText(t); } 
 // 動かなかった時に、どこまで進んだかを人に見せるための記録。会話や記憶の中身は入れない
 export function diag() {
   const d = app.dev, t = M.ls.get('tune', {}), at = x => new Date(x).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  return ['ゼロの診断（会話の中身は入っていません）', `版：${app.build || '不明'}`, `端末：${navigator.userAgent}`, `画面：${innerWidth}x${innerHeight}／ホーム画面から：${navigator.standalone ? 'はい' : 'いいえ'}／芯：${d.cores}`, `GPU：${d.gpu ? `${d.vendor} ${d.arch} 最大${Math.round((d.maxBuffer || 0) / 1e6)}MB f16:${d.f16 ? 'あり' : 'なし'}` : 'なし'}／メモリ見積もり${d.ram}GB${d.err ? '／' + d.err : ''}`, `CPU：${d.cpu ? '使える' : '使えない'}／並列：${d.iso ? '使える' : '使えない'}`, `動かし方：${app.plan.engine}（設定：${app.settings.models?.engine || '自動'}）／会話用：${app.plan.chat?.id || 'なし'}／端末にあるもの：${M.downloaded().join('、') || 'なし'}`, `PC連携：${pc.on ? `スマホ側 ${pc.state}／中継所${pc.mesh?.up || 0}` : host.devs.length ? `PC側 ${host.devs.length}台／中継所${host.up}` : 'なし'}`, `学習：${JSON.stringify(t)}`, '記録：', ...M.ls.get('log', []).map(([a, x]) => `${at(a)} ${x}`)].join('\n');
+  return ['ゼロの診断（会話の中身は入っていません）', `版：${app.build || '不明'}`, `端末：${navigator.userAgent}${window.zeroApp ? `／アプリ ${window.zeroApp.v}` : ''}`, `画面：${innerWidth}x${innerHeight}／ホーム画面から：${navigator.standalone ? 'はい' : 'いいえ'}／芯：${d.cores}`, `GPU：${d.gpu ? `${d.vendor} ${d.arch} 最大${Math.round((d.maxBuffer || 0) / 1e6)}MB f16:${d.f16 ? 'あり' : 'なし'}` : 'なし'}／メモリ見積もり${d.ram}GB${d.err ? '／' + d.err : ''}`, `CPU：${d.cpu ? '使える' : '使えない'}／並列：${d.iso ? '使える' : '使えない'}`, `動かし方：${app.plan.engine}（設定：${app.settings.models?.engine || '自動'}）／会話用：${app.plan.chat?.id || 'なし'}／端末にあるもの：${M.downloaded().join('、') || 'なし'}`, `PC連携：${pc.on ? `スマホ側 ${pc.state}／中継所${pc.mesh?.up || 0}` : host.devs.length ? `PC側 ${host.devs.length}台／中継所${host.up}` : 'なし'}`, `学習：${JSON.stringify(t)}`, '記録：', ...M.ls.get('log', []).map(([a, x]) => `${at(a)} ${x}`)].join('\n');
 }
 export function copyDiag() { copy(diag()); }
 async function openLink(u) { const h = new URL(u); if (h.hostname.endsWith('.wikipedia.org') || await confirmBox(`外部のページを開きます。\n\n${clip(u, 300)}`, '開く')) window.open(u, '_blank', 'noopener,noreferrer'); }
@@ -167,7 +184,7 @@ const sharing = () => pc.on ? app.settings.syncChats !== false : host.devs.some(
 const fresh = new Set(); let st2;
 function synced(ids) { for (const c of ids) fresh.add(c); clearTimeout(st2); st2 = setTimeout(show2, 120); }
 async function show2() {
-  app.redraw?.(); const id = app.chat?.id; if (!id || !fresh.has(id)) { fresh.clear(); return; } if (app.run || log.querySelector('textarea')) return void (st2 = setTimeout(show2, 600)); // 答えている間と、書き直している間は待つ
+  app.redraw?.(); duty.scan(); const id = app.chat?.id; if (!id || !fresh.has(id)) { fresh.clear(); return; } if (app.run || log.querySelector('textarea')) return void (st2 = setTimeout(show2, 600)); // 答えている間と、書き直している間は待つ
   fresh.clear(); const c = await db.get('chats', id); if (app.chat?.id !== id || app.run) return; if (!c) { newChat(); return toast('このチャットは、つないだ相手の側で削除されました'); }
   const ms = await db.byChat(id), fs = (await db.all('files')).filter(f => f.chat === id); if (app.chat?.id !== id || app.run) return void synced([id]); const n = near(), y = scroll.scrollTop; app.chat = c; for (const f of fs) app.files.set(f.id, f); app.msgs = ms; repaint(); if (n) toEnd(); else scroll.scrollTop = y;
 }
@@ -179,7 +196,7 @@ export function closeDrawer() { if (docked()) return; drawer.classList.remove('o
 export function dock() { const on = wide.matches && localStorage.getItem('zero.side') !== '0' && !(document.body.classList.contains('cv') && innerWidth < 1400), was = docked(); document.body.classList.toggle('side', on); if (on && !was) openDrawer(); else if (!on && was) closeDrawer(); } wide.addEventListener('change', () => app.up && dock());
 $('#shade').onclick = closeDrawer; $('#bNew').onclick = () => { closeDrawer(); if (app.run) app.run.abort(); newChat(); };
 export function newChat() { CV.close(); app.chat = null; app.msgs = []; app.pending = []; app.files.clear(); app.askSet = undefined; localStorage.removeItem('zero.last'); paintAttached(); repaint(); app.redraw?.(); if (matchMedia('(pointer:fine)').matches && app.up) input.focus(); }
-export async function openChat(id) { CV.close(); if (app.run) app.run.abort(); const c = await db.get('chats', id); if (!c) return newChat(); app.chat = c; app.files = new Map((await db.all('files')).filter(f => f.chat === id).map(f => [f.id, f])); app.msgs = await db.byChat(id); localStorage.setItem('zero.last', id); repaint(); toEnd(); app.redraw?.(); }
+export async function openChat(id) { CV.close(); if (app.run) app.run.abort(); const c = await db.get('chats', id); if (!c) return newChat(); app.chat = c; app.files = new Map((await db.all('files')).filter(f => f.chat === id).map(f => [f.id, f])); app.msgs = await db.byChat(id); duty.read(id); localStorage.setItem('zero.last', id); repaint(); toEnd(); app.redraw?.(); }
 $('#bMenu').onclick = () => { if (wide.matches) { localStorage.setItem('zero.side', docked() ? '0' : '1'); return dock(); } openDrawer(); };
 const DAY = 864e5, group = t => { const d = new Date(); d.setHours(0, 0, 0, 0); return t >= +d ? '今日' : t >= d - DAY ? '昨日' : t >= d - 7 * DAY ? '過去7日間' : t >= d - 30 * DAY ? '過去30日間' : 'それ以前'; };
 async function openDrawer() {
@@ -282,7 +299,7 @@ host.models = {
         const e = await navigator.storage?.estimate?.(); if (e?.quota && e.quota - e.usage < m.gb * 1.1e9) throw new Error(`PCの空き容量が足りません（約${(m.gb * 1.1).toFixed(1)}GB必要です）`);
         await brains.fetch(role, p => { on('dl', p, m.label); app.bs = { s: 'load', model: m.label, p, role }; paintState(); });
       }
-      if (role === 'chat') { brains.over = null; app.settings.over = null; app.box = null; if (brains.cur?.id !== m.id || !brains.cur.ready) { await brains.free(); await brains.start('chat', p => on('load', p, m.label)); } }
+      if (role === 'chat') { await duty.hold(); brains.over = null; app.settings.over = null; app.box = null; if (brains.cur?.id !== m.id || !brains.cur.ready) { await brains.free(); await brains.start('chat', p => on('load', p, m.label)); } }
       else if (app.bs?.s === 'load') { app.bs = brains.cur?.ready ? { s: 'ready', model: brains.cur.label, role: brains.cur.role } : { s: 'none' }; }
       await db.kset('settings', app.settings); await replan(); hideStuck(); toast(`スマホから、${role === 'code' ? 'コード用' : '会話用'}を ${m?.label || '使わない'} に変えました`); return m?.label || '使わない';
     } catch (e) {
@@ -297,13 +314,13 @@ async function init() {
   M.log('――起動'); const crash = M.guard.check(); app.crash = crash; if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {}); if ('caches' in window) caches.keys().then(k => { app.build = k.filter(x => /^zero-[0-9a-f]{10}$/.test(x)).join(' '); }).catch(() => {}); if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => toast('新しい版が入りました。開き直すと使えます'));
   Object.assign(app.settings, await db.kget('settings', {})); await st.retell().catch(() => {}); const lost = await cas.recover().catch(() => null);
   app.dev = await M.probe(); app.cat = await M.catalog(app.dev.f16 !== false, null, !app.dev.mobile);
-  if (!app.dev.mobile) await host.start(); await pc.start(); web.set = app.settings; await web.load(); if (!app.dev.mobile) web.start(); const wp = readWeb(location.hash); if (wp && !app.dev.mobile) { app.webPair = wp; history.replaceState(null, '', location.pathname + location.search); } const hp = readLink(location.hash); if (hp) { app.pairText = location.hash; history.replaceState(null, '', location.pathname + location.search); }
+  app.moved = !window.zeroApp && !!await db.kget('moved', null); if (!app.dev.mobile && !app.moved) await host.start(); await pc.start(); web.set = app.settings; await web.load(); if (!app.dev.mobile) web.start(); const wp = readWeb(location.hash); if (wp && !app.dev.mobile) { app.webPair = wp; history.replaceState(null, '', location.pathname + location.search); } const hp = readLink(location.hash); if (hp) { app.pairText = location.hash; history.replaceState(null, '', location.pathname + location.search); }
   await replan(); app.fetch = await db.kget('fetch'); if (app.fetch) await db.kset('fetch', null); if (app.fetch) app.needSetup = true; const facts = (await st.all()).length, cs = (await cas.list()).filter(c => c.on).length; app.lost = lost;
   return { link: pc.on ? 'pc link (encrypted relay)' : host.devs.length ? `serving ${host.devs.length} phone (encrypted relay)` : '', gpu: app.dev.gpu, engine: app.plan.engine, model: app.plan.chat?.id, ctx: app.plan.ctx, facts, cassettes: cs, dev: app.dev };
 }
 const ready = init(); ready.catch(e => console.error(e));
 const baseReady = ready.then(() => cas.ensureBase()).catch(e => { console.warn(e); app.baseErr = e.message; });
-ready.then(() => { if (host.devs.length) setTimeout(() => { if ($('#popup')?.classList.contains('on')) $('#yes').click(); }, 12000); }).catch(() => {}); // スマホの頭脳になっているPCは、返事が無くても12秒で起動する
+ready.then(() => { if (host.devs.length || window.zeroApp?.quiet) setTimeout(() => { const t = setInterval(() => { if ($('#popup')?.classList.contains('on')) $('#yes').click(); else if (app.up) clearInterval(t); }, 700); }, window.zeroApp?.quiet ? 1500 : 12000); }).catch(() => {}); // スマホの頭脳になっているPCは、返事が無くても12秒で起動する
 const skip = sessionStorage.getItem('zero.skip'); sessionStorage.removeItem('zero.skip'); await runBoot(ready, !!skip || !!readLink(location.hash) || !!readWeb(location.hash)); await ready.catch(() => {});
 if (!app.dev.mobile) app.saver = setupSaver({ app, host, avatar, layout }); app.up = true; dock(); paintState(); paintMic(); grow(); layout(); await new Promise(r => setTimeout(r, 850)); $('#app').classList.add('on'); $('#app').inert = false; setTimeout(() => wrap.classList.add('quick'), 1200);
 const cr = app.crash, crM = cr && M.find(app.cat, cr.id); if (cr) app.held = !pc.on && (cr.action === 'over' ? !!app.settings.over : cr.action === 'full' && cr.id === app.plan.chat?.id); // 軽くできる余地がもう無い時は、また落とさないよう、載せずに聞く
@@ -312,4 +329,5 @@ if (app.lost) toast('前回のカセット読み込みが途中で止まって�
 await baseReady; if (app.baseErr) toast('底上げ用カセットを読み込めませんでした。通信できる所で開き直してください');
 addEventListener('hashchange', () => { const w = readWeb(location.hash); if (w) { app.webPair = w; history.replaceState(null, '', location.pathname + location.search); return openSettings('web'); } if (readLink(location.hash)) { app.pairText = location.hash; history.replaceState(null, '', location.pathname + location.search); openSettings('link'); } });
 window.__zero = { teach, importModel, host, pc, pairWith, diag, app, brains, agent, st, cas, lib, db, F, M, send, attach, openChat, newChat, importChat, preview };
-armTimers(); if (app.fetch && !app.msgs.length) { const d = el('<div class="setup"></div>'); empty.replaceChildren(d); fetchBrains(app.fetch, d); } else if (!app.needSetup && !pc.on && !app.held) wake(); if (app.pairText) openSettings('link'); if (app.webPair) openSettings('web'); awake();
+if (window.zeroApp) { const see = v => { app.away = !v; if (!v) avatar.fps(1); else if (app.saver?.on) app.saver.pace(); else avatar.fps(0); }; window.zeroApp.onShow(see); see(!window.zeroApp.away); }
+if (!app.moved) duty.start(); armTimers(); if (app.fetch && !app.msgs.length) { const d = el('<div class="setup"></div>'); empty.replaceChildren(d); fetchBrains(app.fetch, d); } else if (!app.needSetup && !pc.on && !app.held && !app.moved) wake(); if (app.pairText) openSettings('link'); if (app.webPair) openSettings('web'); if (app.moved) openSettings('app'); if (window.zeroApp && await db.kget('relink', 0)) { await db.del('kv', 'relink'); openSettings('link'); toast('引っ越しました。スマホで、QRをもう一度だけ読んでください'); } awake();

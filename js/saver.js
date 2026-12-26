@@ -5,7 +5,7 @@ const WAIT = 120000; // さわらずに2分たったら出す
 export function setupSaver({ app, host, avatar, layout }) {
   let last = Date.now(), on = false, since = 0, x0 = null, y0 = null; const body = document.body, wrap = $('#avatarWrap');
   const fit = () => { if (!on) return; const css = Math.min(innerWidth * 1.4, innerHeight * 2.18); avatar.size(Math.min(1800, Math.round(css * Math.min(2, devicePixelRatio || 1)))); pace(); };
-  const pace = () => on && avatar.fps(host.serving ? 12 : 30); // 回答中は、描画を控えてモデルに力を回す
+  const pace = () => on && avatar.fps(host.serving || app.duty?.gen ? 12 : 30); // 回答中は、描画を控えてモデルに力を回す
   const enter = full => { if (on) return; on = true; since = Date.now(); x0 = y0 = null; body.classList.add('saver'); wrap.classList.remove('empty', 'top'); fit(); if (full) document.documentElement.requestFullscreen?.().catch(() => {}); };
   const exit = () => { last = Date.now(); if (!on) return; on = false; body.classList.remove('saver'); if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); layout(); };
   const touch = e => { // 机の振動ほどの小さな動きでは戻らない

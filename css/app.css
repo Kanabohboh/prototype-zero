@@ -182,3 +182,5 @@ body.saver{--side:0px}
 @media (prefers-reduced-motion:reduce){#canvas,#app{transition:none}}
 
 .zl{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--s1);border-radius:12px;padding:14px 16px;font:14px/1.8 var(--sans);margin:0 0 8px;-webkit-user-select:text;user-select:text}
+.night{background:var(--s1);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:4px 0 14px}.night .nh{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline}.night .nh span{color:var(--mid);font-size:14px;font-variant-numeric:tabular-nums}.night svg{display:block;width:100%;height:36px;margin-top:8px;overflow:visible}.night polyline{fill:none;stroke:var(--blue);stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}.night .row{margin-top:10px}.night.lost .nh span,.night.fail .nh span{color:var(--warn)}
+.grow{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums;margin:4px 0 8px}.grow th,.grow td{text-align:left;padding:8px 6px 8px 0;border-bottom:1px solid var(--line)}.grow th{color:var(--dim);font-weight:500;font-size:13px}

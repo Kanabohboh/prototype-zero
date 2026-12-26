@@ -10,7 +10,7 @@ export class Host {
   attach(d) { d.ch ??= new Channel(this.mesh, d, 'b', m => this.got(d, m).catch(e => M.log(`スマホからの依頼でエラー：${e.message}`))); d.sync ??= new Sync({ send: m => d.ch?.send(m), on: () => !!d.share && this.devs.includes(d), alive: () => Date.now() - (d.seen || 0) < 90000, onApply: this.onApply, onState: () => this.onChange() }); }
   save() { return db.kset('linkDevices', this.devs.map(({ id, name, key, topic, at, share }) => ({ id, name, key, topic, at, share }))); }
   get up() { return this.mesh?.up || 0; }
-  info() { const P = this.brains.plan, one = r => { const m = P[r]; return m && this.brains.has(r) ? { label: m.label, rank: m.rank, think: !!m.think && !m.cpu, ctx: m.cpu ? m.ctx : P.ctx || 2048, cpu: !!m.cpu } : null; }; return { chat: one('chat'), code: one('code'), web: !!this.web?.ok, pick: this.models ? 1 : 0 }; }
+  info() { const P = this.brains.plan, one = r => { const m = P[r]; return m && this.brains.has(r) ? { label: m.label, rank: m.rank, think: !!m.think && !m.cpu, ctx: m.cpu ? m.ctx : P.ctx || 2048, cpu: !!m.cpu } : null; }; return { chat: one('chat'), code: one('code'), web: !!this.web?.ok, pick: this.models ? 1 : 0, duty: this.duty ? 1 : 0 }; }
 
   // QRを出す。中身は1回だけ使える秘密で、10分で切れる
   async pair() {
@@ -40,6 +40,7 @@ export class Host {
       e.done = !d.share ? { note: 'PC側で、このスマホからの検索を許していません（「チャットを同じにする」を入れると使えます）' } : typeof m.q !== 'string' || m.q.length > 200 ? { note: '検索の形が違います' } : this.web ? await this.web.forPhone(m.q, m.want === 3 ? 3 : 2) : { note: 'PCの検索係が動いていません' }; return d.ch.send({ op: 'web', id: m.id, r: e.done });
     }
     if (m.op === 'mods') { if (m.ep !== EP) return here(); return d.ch.send({ op: 'mods', id: m.id, r: d.share && this.models ? { ...this.models.list(), now: this.now || null } : { no: NOPE } }); }
+    if (m.op === 'duty') { if (m.ep !== EP) return here(); return d.ch.send({ op: 'duty', id: m.id, r: d.share && this.duty ? this.duty.from(m, d.id) : { no: NOPE } }); } // 夜の仕事を頼む・やめる。作るのはゼロ語の作品だけ
     if (m.op === 'pick') { if (m.ep !== EP) return here(); return this.pick(d, m, id); }
     if (m.op !== 'ask') return; if (m.ep !== EP) return here(); if (j) return d.ch.send({ op: 'acc', id: m.id });
     const ms = m.messages; if (!Array.isArray(ms) || !ms.length || ms.length > 60 || !ms.every(x => ['system', 'user', 'assistant'].includes(x?.role) && typeof x.content === 'string') || ms.reduce((a, x) => a + x.content.length, 0) > 120000) return d.ch.send({ op: 'err', id: m.id, m: 'PCが受け取れない形の依頼でした' });
@@ -59,7 +60,7 @@ export class Host {
   async work(d, j) {
     const flush = () => { if (j.text.length > j.sent) { d.ch.send({ op: 't', id: j.id, at: j.sent, s: j.text.slice(j.sent) }); j.sent = j.text.length; } };
     try {
-      while (this.busy() && !j.stop) await new Promise(r => setTimeout(r, 300)); if (j.stop) return; this.serving = d; this.onChange(); // PCで人が使っている間は待つ
+      while (this.busy() && !j.stop) await new Promise(r => setTimeout(r, 300)); if (j.stop) return; this.serving = d; this.onChange(); await this.duty?.hold(); // PCで人が使っている間は待つ
       const b = await this.brains.forRole(j.role); if (!b) throw new Error('PCにモデルがまだ入っていません。PCの画面でダウンロードしてください'); let last = 0;
       for await (const t of this.brains.run(b, { ...j.req, signal: j.ac.signal })) { j.text += t; const now = performance.now(); if (now - last > 180) { last = now; flush(); } if (j.stop) break; }
       flush(); const z = b.stats || {}; j.end = { op: 'end', id: j.id, len: j.text.length, label: b.label, stats: { n: z.n, tps: z.tps, ttft: z.ttft, reason: z.reason } };

@@ -48,6 +48,12 @@ export class Client {
     try { for (let i = 0; i < 6 && !got; i++) { this.ch?.send({ op: 'mods', id, ep: this.ep }, i > 0); await new Promise(r => { wake = r; setTimeout(r, 2500); }); } } finally { this.asks.delete(id); }
     if (!got) throw new Error('PCから返事がありませんでした'); if (got.no) throw new Error(got.no); return got;
   }
+  // 夜の仕事を頼む・やめる。返事が抜けた時は、同じ番号で頼み直す（PCは1つにまとめる）
+  async duty(o) {
+    if (!await this.reach()) throw new Error('PCが見つかりません。PCの電源と、ゼロのページが開いたままかを確かめてください'); if (!this.info?.duty) throw new Error('PC側のゼロが古い版です。PCのページを開き直して、新しい版にしてください'); const id = rid(); let got = null, wake; this.asks.set(id, m => { if (m.op === 'duty') { got = m.r; wake?.(); } });
+    try { for (let i = 0; i < 6 && !got; i++) { this.ch?.send({ op: 'duty', ep: this.ep, ...(o.do === 'add' ? { do: 'add', job: o.job } : { do: o.do, jid: o.id }), id }, i > 0); await new Promise(r => { wake = r; setTimeout(r, 2500); }); } } finally { this.asks.delete(id); }
+    if (!got) throw new Error('PCから返事がありませんでした'); if (got.no) throw new Error(got.no); return got;
+  }
   // PCのモデルを変える。切り替わって動くまで見届ける。on(段階, 割合, 名前)
   async pick(role, to, on = () => {}) {
     if (!await this.reach()) throw new Error('PCが見つかりません'); const id = rid(); let ep = this.ep, got = null, seen = Date.now(), wake; this.asks.set(id, m => { if (m.op === 'here' && m.ep !== ep) { if (got) got = { s: 'err', m: 'PCのページが途中で落ちたか、開き直されました。前のモデルのままです' }; else ep = m.ep; } else if (m.op === 'pick') { got = m.r; seen = Date.now(); on(got.s, got.p, got.l); } wake?.(); });
